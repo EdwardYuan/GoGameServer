@@ -1,3 +1,8 @@
+// codec.go 实现客户端消息的内存表示和线上帧的编解码。
+//
+// 消息类型在线上以协议号标识，协议号与消息类型的绑定由游戏项目通
+// 过 RegisterType 注册（见 registry.go）；帧布局见 header.go；消息体
+// 序列化形式见 serializer.go，默认 protobuf。
 package protocol
 
 import (
@@ -5,41 +10,26 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"reflect"
 
 	"google.golang.org/protobuf/proto"
 )
 
+// Message 是一条客户端消息的内存表示：MsgID 是协议号，Seq 是请求
+// 序列号，Body 是解码后的消息体。
 type Message struct {
-	SessionId uint64
-	Command   uint32
-	ID        int32
-	Body      proto.Message
-	Data      []byte
+	MsgID int32
+	Seq   int32
+	Body  proto.Message
 }
 
+// Type 返回消息体的 protobuf 全名，如 "pb.Person"。
 func (m *Message) Type() string {
 	return string(proto.MessageName(m.Body))
 }
 
-var protoTypesNils map[string]proto.Message
-
-func nameToType(name string) (reflect.Type, bool) {
-	if t, ok := protoTypesNils[name]; ok {
-		return reflect.TypeOf(t), true
-	}
-
-	//msgType := proto.MessageType(name)
-	var msgType reflect.Type
-	if msgType == nil {
-		return nil, false
-	}
-	return msgType, true
-}
-
-func NewMessageProto(id int32, pm proto.Message) *Message {
+func NewMessageProto(seq int32, pm proto.Message) *Message {
 	return &Message{
-		ID:   id,
+		Seq:  seq,
 		Body: pm,
 	}
 }
@@ -49,24 +39,10 @@ var (
 	ErrHeaderLengthOverflow = errors.New("header length overflow")
 )
 
-var (
-	TypeToCodeDict = map[string]int32{}
-	CodeToTypeDict = map[int32]string{}
-)
-
-func init() { /*
-		for id, name := range dict.EDict_name {
-			if strings.HasPrefix(name, "pb_") {
-				name = strings.Replace(name, "_", ".", 2)
-				name = strings.Replace(name, ".", "_", 1)
-			} else {
-				name = strings.Replace(name, "_", ".", 1)
-			}
-			CodeToTypeDict[id] = name
-			TypeToCodeDict[name] = id
-		} */
-}
-
+// Decode 把一帧完整客户端消息解码为 Message。
+//
+// 消息类型按固定头里的协议号从注册表解析，消息体用当前默认序列化
+// 形式反序列化。协议号未注册、头部不完整或反序列化失败都返回错误。
 func Decode(bs []byte) (msg *Message, headerLen, bodyLen int, err error) {
 	totalLen := len(bs)
 	if totalLen < 2 {
@@ -74,108 +50,60 @@ func Decode(bs []byte) (msg *Message, headerLen, bodyLen int, err error) {
 		return
 	}
 	headerLen = int(binary.LittleEndian.Uint16(bs[:2]))
+	if headerLen < HeaderSize {
+		err = fmt.Errorf("header length %d is shorter than fixed header size %d", headerLen, HeaderSize)
+		return
+	}
 	if 2+headerLen > totalLen {
 		err = ErrHeaderLengthOverflow
 		return
 	}
-	// headerSlice := bs[2 : 2+headerLen]
+	// 固定头之后的扩展头字节目前未定义，整体跳过。
+	header := parseHeader(bs[2 : 2+HeaderSize])
 	bodySlice := bs[2+headerLen:]
 
 	bodyLen = totalLen - 2 - headerLen
 
-	// // header := &packet.PacketHead{}
-	// if err = proto.Unmarshal(headerSlice, header); err != nil {
-	// 	return
-	// }
-	// ID := header.GetFId()
-
-	var name string
-	// if msgID := header.GetFMsgid(); msgID != 0 {
-	// 	name = CodeToTypeDict[msgID]
-	// } else {
-	// 	err = fmt.Errorf("message id %d not supported in CodeToTypeDict for decoding", msgID)
-	// 	return
-	// }
-
-	t, ok := nameToType(name)
+	pm, ok := NewMessageByID(header.MsgID)
 	if !ok {
-		// 无法解析出消息类型时显式报错，而不是静默返回空消息。
-		err = fmt.Errorf("message type %q not supported for decoding", name)
+		err = fmt.Errorf("message id %d not registered for decoding, see RegisterType", header.MsgID)
 		return
 	}
-	//TODO 不用反射
-	v := reflect.New(t.Elem())
-	pm := v.Interface().(proto.Message)
 
 	// 消息体反序列化交给当前默认序列化形式处理，默认 protobuf。
 	if err = Unmarshal(bodySlice, pm); err != nil {
-		lib.SugarLogger.Warnf("Unmarshal failed name %s", name)
+		lib.SugarLogger.Warnf("Unmarshal failed for message id %d", header.MsgID)
 		return
 	}
 
-	// msg = &Message{ID, pm}
+	msg = &Message{MsgID: header.MsgID, Seq: header.Seq, Body: pm}
 	return
 }
 
-func Encode(m *Message) ([]byte, string, int, int, error) {
-	return m.Encode()
-}
-
+// Encode 把 Message 编码为一帧完整客户端消息。
+//
+// 协议号由注册表按消息体类型解析，不使用 Message.MsgID 字段：该字
+// 段由 Decode 填充，仅供读取方使用。消息类型未注册时报错。
 func (m *Message) Encode() (out []byte, typeStr string, headerLen, bodyLen int, err error) {
-	var bodySlice []byte
+	msgID, ok := IDOfMessage(m.Body)
+	if !ok {
+		err = fmt.Errorf("message type %q not registered for encoding, see RegisterType", m.Type())
+		return
+	}
+	typeStr = m.Type()
 
 	// 消息体序列化交给当前默认序列化形式处理，默认 protobuf。
-	bodySlice, err = Marshal(m.Body)
+	bodySlice, err := Marshal(m.Body)
 	if err != nil {
 		return
 	}
 
-	// var header *packet.PacketHead
-	// typeStr = m.Type()
-	// if msgID, ok := TypeToCodeDict[typeStr]; ok {
-	// 	header = &packet.PacketHead{FMsgid: msgID}
-	// } else {
-	// 	err = fmt.Errorf("TypeToCodeDict not found type %s", typeStr)
-	// 	return
-	// }
-	// // if m.ID != 0 {
-	// // 	header.FId = m.ID
-	// // }
-	// headerSlice, err := proto.Marshal(header)
-	// if err != nil {
-	// 	return
-	// }
-
-	var headerSlice []byte // 删除 编译通过用
-
-	headerLenSlice := make([]byte, 2)
-	binary.LittleEndian.PutUint16(headerLenSlice, uint16(len(headerSlice)))
+	headerSlice := Header{MsgID: msgID, Seq: m.Seq}.marshal()
 	headerLen = len(headerSlice)
 	bodyLen = len(bodySlice)
 	out = make([]byte, 2+headerLen+bodyLen)
-	copy(out[0:2], headerLenSlice)
+	binary.LittleEndian.PutUint16(out[0:2], uint16(headerLen))
 	copy(out[2:2+headerLen], headerSlice)
 	copy(out[2+headerLen:2+headerLen+bodyLen], bodySlice)
 	return
-}
-
-func AddHead(seq int32, cmd int32, bodySlice []byte) ([]byte, error) {
-	//*************************************************
-	// header := &packet.PacketHead{FId: seq, FMsgid: cmd}
-	// headerSlice, err := proto.Marshal(header)
-	// if err != nil {
-	// 	return nil, err
-	// }
-	///// 删除 编译通过用
-	headerSlice := make([]byte, 2)
-	//////
-	headerLenSlice := make([]byte, 2)
-	binary.LittleEndian.PutUint16(headerLenSlice, uint16(len(headerSlice)))
-	headerLen := len(headerSlice)
-	bodyLen := len(bodySlice)
-	out := make([]byte, 2+headerLen+bodyLen)
-	copy(out[0:2], headerLenSlice)
-	copy(out[2:2+headerLen], headerSlice)
-	copy(out[2+headerLen:2+headerLen+bodyLen], bodySlice)
-	return out, nil
 }

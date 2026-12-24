@@ -33,7 +33,7 @@ func ParseEvent(bs []byte) (seq int, e lib.Event, typeStr string, headerLen, bod
 	if err != nil {
 		return
 	}
-	seq = int(m.ID)
+	seq = int(m.Seq)
 	typeStr = m.Type()
 
 	methodValue, ok := decMethods[typeStr]

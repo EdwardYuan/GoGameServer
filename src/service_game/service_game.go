@@ -12,7 +12,6 @@ import (
 	"GoGameServer/src/game"
 	"GoGameServer/src/lib"
 	"GoGameServer/src/pb"
-	"GoGameServer/src/protocol"
 	"GoGameServer/src/service_common"
 	"github.com/spf13/viper"
 	"go.uber.org/zap"
@@ -25,7 +24,7 @@ type GameServer struct {
 	gateConn     net.Conn
 	dbConn       net.Conn
 	proxyConn    net.Conn
-	recvChan     chan protocol.Message
+	recvChan     chan *pb.ProtoInternal
 	clients      map[uint64]*Client // gate发过来的SessionId到角色的映射
 	clientsMu    sync.RWMutex
 	AgentManager *game.AgentManager
@@ -42,7 +41,7 @@ func NewGameServer(_name string, id int) *GameServer {
 	return &GameServer{
 		ServerCommon: service_common.NewServerCommon(_name, id),
 		wg:           sync.WaitGroup{},
-		recvChan:     make(chan protocol.Message, lib.MaxMessageCount),
+		recvChan:     make(chan *pb.ProtoInternal, lib.MaxMessageCount),
 		clients:      make(map[uint64]*Client, lib.MaxOnlineClientCount),
 		AgentManager: game.NewAgentManager(),
 		readBuffer:   make([]byte, 0, lib.MaxReceiveBufCap),
@@ -178,14 +177,9 @@ func (gs *GameServer) netLoop() {
 				lib.LogIfError(err, "GameServer unmarshal internal message error")
 				continue
 			}
-			msg := protocol.Message{
-				SessionId: internal.SessionId,
-				Command:   uint32(internal.Cmd),
-				Data:      internal.Data,
-			}
 			// 网络 goroutine 只投递消息，业务处理收敛到 Run 循环。
 			select {
-			case gs.recvChan <- msg:
+			case gs.recvChan <- internal:
 			case <-gs.CloseChan:
 				return
 			}
@@ -230,9 +224,9 @@ func (gs *GameServer) Run() {
 	}
 }
 
-func (gs *GameServer) OnMessageReceived(msg protocol.Message) {
+func (gs *GameServer) OnMessageReceived(msg *pb.ProtoInternal) {
 	protoMessage := &pb.ProtoInternal{}
-	switch msg.Command {
+	switch msg.Cmd {
 	case pb.CMD_INTERNAL_PLAYER_LOGIN:
 		// TODO创建session，从消息获取playerid
 		client := gs.NewClient(nil, 0)
