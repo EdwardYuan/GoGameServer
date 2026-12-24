@@ -26,7 +26,7 @@ type ServiceGate struct {
 	gsConn    net.Conn
 	proxyConn net.Conn
 	h         MessageHandler
-	msgChan   chan pb.ProtoInternal
+	msgChan   chan *pb.ProtoInternal
 	stopOnce  sync.Once
 	//*gnet.EventServer
 	*gnet.BuiltinEventEngine
@@ -39,7 +39,7 @@ func NewServiceGate(_name string, id int) *ServiceGate {
 		workPool:     pool,
 		wg:           sync.WaitGroup{},
 		ServerCommon: service_common.NewServerCommon(_name, id),
-		msgChan:      make(chan pb.ProtoInternal, lib.MaxMessageCount),
+		msgChan:      make(chan *pb.ProtoInternal, lib.MaxMessageCount),
 		//EventServer:        new(gnet.EventServer),
 		BuiltinEventEngine: new(gnet.BuiltinEventEngine),
 	}
@@ -176,7 +176,7 @@ func (s *ServiceGate) handleFrame(frame []byte) {
 				case pb.InternalProxyToGate:
 					// 目标是当前 Gate 的消息进入本地处理队列。
 					if msg.Dst == "" || msg.Dst == s.Name {
-						s.msgChan <- *msg
+						s.msgChan <- msg
 					}
 				}
 			})
@@ -220,7 +220,7 @@ func (s *ServiceGate) Run() {
 	}
 }
 
-func (s *ServiceGate) handleMessage(msg pb.ProtoInternal) {
+func (s *ServiceGate) handleMessage(msg *pb.ProtoInternal) {
 	switch msg.Cmd {
 	case pb.InternalProxyToGate:
 		s.SendToGame(msg.Data)

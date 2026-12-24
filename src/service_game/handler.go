@@ -61,12 +61,8 @@ func (c *Client) run() {
 	for {
 		select {
 		case data := <-c.Rev:
-			var message proto.Message
-			err := proto.Unmarshal(data, message)
-			lib.LogIfError(err, "unmarshal message error")
-			// Todo 反射对应消息处理函数
 			se := lib.SeqEvent{}
-			if seq, evt, name, _, _, err := protocol.ParseProtobufEvent(data); err != nil {
+			if seq, evt, name, _, _, err := protocol.ParseEvent(data); err != nil {
 				lib.SugarLogger.Errorf("handle message error %v", err)
 				continue
 			} else if evt == nil {

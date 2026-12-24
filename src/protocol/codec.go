@@ -4,6 +4,7 @@ import (
 	"GoGameServer/src/lib"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"reflect"
 
 	"google.golang.org/protobuf/proto"
@@ -98,13 +99,16 @@ func Decode(bs []byte) (msg *Message, headerLen, bodyLen int, err error) {
 
 	t, ok := nameToType(name)
 	if !ok {
-		// err = fmt.Errorf("message type %v not supported for decoding", header.FType)
+		// 无法解析出消息类型时显式报错，而不是静默返回空消息。
+		err = fmt.Errorf("message type %q not supported for decoding", name)
 		return
 	}
 	//TODO 不用反射
 	v := reflect.New(t.Elem())
 	pm := v.Interface().(proto.Message)
-	if err = proto.Unmarshal(bodySlice, pm); err != nil {
+
+	// 消息体反序列化交给当前默认序列化形式处理，默认 protobuf。
+	if err = Unmarshal(bodySlice, pm); err != nil {
 		lib.SugarLogger.Warnf("Unmarshal failed name %s", name)
 		return
 	}
@@ -120,7 +124,8 @@ func Encode(m *Message) ([]byte, string, int, int, error) {
 func (m *Message) Encode() (out []byte, typeStr string, headerLen, bodyLen int, err error) {
 	var bodySlice []byte
 
-	bodySlice, err = proto.Marshal(m.Body)
+	// 消息体序列化交给当前默认序列化形式处理，默认 protobuf。
+	bodySlice, err = Marshal(m.Body)
 	if err != nil {
 		return
 	}

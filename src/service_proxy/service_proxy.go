@@ -29,7 +29,7 @@ type ServiceProxy struct {
 	// ServiceConnections 保存已经通过 InternalProxySync 握手的服务连接。
 	// key 使用 serviceName，例如 game_1、gate_1。
 	ServiceConnections map[string]gnet.Conn
-	MsgChan            chan pb.ProtoInternal
+	MsgChan            chan *pb.ProtoInternal
 	mu                 sync.RWMutex
 	stopOnce           sync.Once
 }
@@ -79,7 +79,7 @@ func NewServiceProxy(_name string, id int) *ServiceProxy {
 		Servers:            make(map[string]*ServerInfo, 1),
 		Agent:              NewEtcdAgent(),
 		workPool:           pool,
-		MsgChan:            make(chan pb.ProtoInternal, lib.MaxMessageCount),
+		MsgChan:            make(chan *pb.ProtoInternal, lib.MaxMessageCount),
 		ServiceConnections: make(map[string]gnet.Conn, lib.MaxGameServerCount),
 	}
 }
@@ -262,7 +262,7 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) {
 				service, ok := p.Servers[dst]
 				p.mu.RUnlock()
 				if ok && service.Type == "game" {
-					postMsg := pb.ProtoInternal{
+					postMsg := &pb.ProtoInternal{
 						Cmd:       pb.InternalProxyToGame,
 						Dst:       dst,
 						SessionId: message.SessionId,
@@ -279,7 +279,7 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) {
 				service, ok := p.Servers[dst]
 				p.mu.RUnlock()
 				if ok && service.Type == "gate" {
-					p.MsgChan <- *message
+					p.MsgChan <- message
 				} else {
 					lib.SugarLogger.Warnf("ServiceProxy target gate not found: %s", dst)
 				}

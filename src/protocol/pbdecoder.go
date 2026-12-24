@@ -1,4 +1,3 @@
-// Package protocol
 // NOTE: the mechanism in this file is kind of a hack, please BE AWARE!
 package protocol
 
@@ -11,7 +10,8 @@ import (
 
 var ErrGenericDecodeError = errors.New("generic decode error")
 
-func ParseProtobufEvent(bs []byte) (seq int, e lib.Event, typeStr string, headerLen, bodyLen int, err error) {
+// ParseEvent 把字节解码为事件，消息体反序列化交给当前默认序列化形式处理。
+func ParseEvent(bs []byte) (seq int, e lib.Event, typeStr string, headerLen, bodyLen int, err error) {
 	// if !config.FlagDev {
 	defer func() {
 		if r := recover(); r != nil {

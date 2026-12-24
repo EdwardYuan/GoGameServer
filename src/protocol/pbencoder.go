@@ -13,7 +13,8 @@ import (
 
 var ErrUnknown = errors.New("unknown error")
 
-func GenerateEventProtobuf(seq int, e lib.Event) (bs []byte, name string, headerLen, bodyLen int, err error) {
+// GenerateEvent 把事件编码为字节，消息体序列化交给当前默认序列化形式处理。
+func GenerateEvent(seq int, e lib.Event) (bs []byte, name string, headerLen, bodyLen int, err error) {
 	// if !config.FlagDev {
 	defer func() {
 		if r := recover(); r != nil {
