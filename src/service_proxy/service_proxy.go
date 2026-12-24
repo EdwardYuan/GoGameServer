@@ -29,7 +29,7 @@ type ServiceProxy struct {
 	// ServiceConnections 保存已经通过 InternalProxySync 握手的服务连接。
 	// key 使用 serviceName，例如 game_1、gate_1。
 	ServiceConnections map[string]gnet.Conn
-	MsgChan            chan *pb.ProtoInternal
+	MsgChan            chan *pb.ProtoInternal // 内部消息队列；指针传递避免锁值拷贝
 	mu                 sync.RWMutex
 	stopOnce           sync.Once
 }

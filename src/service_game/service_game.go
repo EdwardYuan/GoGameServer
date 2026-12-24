@@ -24,13 +24,12 @@ type GameServer struct {
 	gateConn     net.Conn
 	dbConn       net.Conn
 	proxyConn    net.Conn
-	recvChan     chan *pb.ProtoInternal
-	clients      map[uint64]*Client // gate发过来的SessionId到角色的映射
+	recvChan     chan *pb.ProtoInternal // 网络 goroutine 投递已拆帧的内部消息，业务循环消费
+	clients      map[uint64]*Client     // gate发过来的SessionId到角色的映射
 	clientsMu    sync.RWMutex
 	AgentManager *game.AgentManager
 
-	// 这是一行注释
-	// 下面这部分分离到网络处理中
+	// 网络接收的累积缓冲区：TCP 流式数据先累积到这里，再拆出完整帧
 	readBuffer []byte
 	readOffset int
 	stopOnce   sync.Once
@@ -210,6 +209,8 @@ func (gs *GameServer) Stop() {
 	})
 }
 
+// Run 是 GameServer 的业务循环：消费 recvChan 里的内部消息并分发，
+// 网络读取由 netLoop 在独立 goroutine 中完成。
 func (gs *GameServer) Run() {
 	for {
 		select {
@@ -224,6 +225,8 @@ func (gs *GameServer) Run() {
 	}
 }
 
+// OnMessageReceived 按内部命令分发：登录创建 Client，登出停掉 Client，
+// 玩家消息转发给对应 Client 的消息通道。
 func (gs *GameServer) OnMessageReceived(msg *pb.ProtoInternal) {
 	protoMessage := &pb.ProtoInternal{}
 	switch msg.Cmd {

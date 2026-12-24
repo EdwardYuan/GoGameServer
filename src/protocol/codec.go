@@ -22,7 +22,7 @@ type Message struct {
 	Body  proto.Message
 }
 
-// Type 返回消息体的 protobuf 全名，如 "pb.Person"。
+// Type 返回消息体的 protobuf 全名（proto 包名.消息名）。
 func (m *Message) Type() string {
 	return string(proto.MessageName(m.Body))
 }
@@ -43,13 +43,13 @@ var (
 //
 // 消息类型按固定头里的协议号从注册表解析，消息体用当前默认序列化
 // 形式反序列化。协议号未注册、头部不完整或反序列化失败都返回错误。
-func Decode(bs []byte) (msg *Message, headerLen, bodyLen int, err error) {
+func Decode(bs []byte) (msg *Message, err error) {
 	totalLen := len(bs)
 	if totalLen < 2 {
 		err = ErrTooShort
 		return
 	}
-	headerLen = int(binary.LittleEndian.Uint16(bs[:2]))
+	headerLen := int(binary.LittleEndian.Uint16(bs[:2]))
 	if headerLen < HeaderSize {
 		err = fmt.Errorf("header length %d is shorter than fixed header size %d", headerLen, HeaderSize)
 		return
@@ -61,8 +61,6 @@ func Decode(bs []byte) (msg *Message, headerLen, bodyLen int, err error) {
 	// 固定头之后的扩展头字节目前未定义，整体跳过。
 	header := parseHeader(bs[2 : 2+HeaderSize])
 	bodySlice := bs[2+headerLen:]
-
-	bodyLen = totalLen - 2 - headerLen
 
 	pm, ok := NewMessageByID(header.MsgID)
 	if !ok {
@@ -84,13 +82,12 @@ func Decode(bs []byte) (msg *Message, headerLen, bodyLen int, err error) {
 //
 // 协议号由注册表按消息体类型解析，不使用 Message.MsgID 字段：该字
 // 段由 Decode 填充，仅供读取方使用。消息类型未注册时报错。
-func (m *Message) Encode() (out []byte, typeStr string, headerLen, bodyLen int, err error) {
+func (m *Message) Encode() (out []byte, err error) {
 	msgID, ok := IDOfMessage(m.Body)
 	if !ok {
 		err = fmt.Errorf("message type %q not registered for encoding, see RegisterType", m.Type())
 		return
 	}
-	typeStr = m.Type()
 
 	// 消息体序列化交给当前默认序列化形式处理，默认 protobuf。
 	bodySlice, err := Marshal(m.Body)
@@ -99,11 +96,9 @@ func (m *Message) Encode() (out []byte, typeStr string, headerLen, bodyLen int, 
 	}
 
 	headerSlice := Header{MsgID: msgID, Seq: m.Seq}.marshal()
-	headerLen = len(headerSlice)
-	bodyLen = len(bodySlice)
-	out = make([]byte, 2+headerLen+bodyLen)
-	binary.LittleEndian.PutUint16(out[0:2], uint16(headerLen))
-	copy(out[2:2+headerLen], headerSlice)
-	copy(out[2+headerLen:2+headerLen+bodyLen], bodySlice)
+	out = make([]byte, 2+len(headerSlice)+len(bodySlice))
+	binary.LittleEndian.PutUint16(out[0:2], uint16(len(headerSlice)))
+	copy(out[2:2+len(headerSlice)], headerSlice)
+	copy(out[2+len(headerSlice):2+len(headerSlice)+len(bodySlice)], bodySlice)
 	return
 }

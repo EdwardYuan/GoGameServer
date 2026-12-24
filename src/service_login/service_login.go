@@ -6,9 +6,9 @@ import (
 	"sync"
 
 	"GoGameServer/src/config"
+	gamepb "GoGameServer/src/game/pb"
 	"GoGameServer/src/global"
 	"GoGameServer/src/lib"
-	"GoGameServer/src/pb"
 	"GoGameServer/src/service_common"
 
 	"github.com/panjf2000/ants/v2"
@@ -117,7 +117,8 @@ func (lg *LoginGate) handleDelivery(msg amqp.Delivery) {
 		}
 		lib.Log(zapcore.DebugLevel, fmt.Sprintln(p), nil)
 	case "protobuf":
-		var p1 pb.Person
+		// AMQP 示例：消息体为游戏契约里的 Person（src/game/pb）
+		var p1 gamepb.Person
 		if err := proto.Unmarshal(msg.Body, &p1); err != nil {
 			lib.Log(zapcore.DebugLevel, "proto unmarshal msg error", err)
 		}

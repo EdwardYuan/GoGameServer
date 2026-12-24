@@ -3,7 +3,9 @@ package pb;
 
 import "google/protobuf/timestamp.proto";
 
-option go_package="/pb";
+// go_package 指向本目录；Go 侧包名为 gamepb（proto 包名 pb 保持不变，
+// 线上消息全名仍是 "pb.Person"，与历史线格式兼容）。
+option go_package="/game/pb;gamepb";
 
 message Person {
     string name = 1;

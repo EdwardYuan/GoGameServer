@@ -4,7 +4,7 @@
 // 	protoc        v3.15.8
 // source: person.proto
 
-package pb
+package gamepb
 
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"

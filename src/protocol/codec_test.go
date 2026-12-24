@@ -56,7 +56,7 @@ func TestEncodeFrameLayout(t *testing.T) {
 	want := newTestMessage()
 	m := NewMessageProto(7, want)
 
-	out, typeStr, headerLen, bodyLen, err := m.Encode()
+	out, err := m.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,9 +64,9 @@ func TestEncodeFrameLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if typeStr != string(proto.MessageName(want)) {
-		t.Fatalf("typeStr = %q, want %q", typeStr, proto.MessageName(want))
-	}
+	// 头长、体长从帧本身解析，验证的是帧布局而不是函数返回值
+	headerLen := int(binary.LittleEndian.Uint16(out[:2]))
+	bodyLen := len(out) - 2 - headerLen
 	if headerLen != HeaderSize {
 		t.Fatalf("headerLen = %d, want %d", headerLen, HeaderSize)
 	}
@@ -93,7 +93,7 @@ func TestEncodeFrameLayout(t *testing.T) {
 	if err := SetDefaultSerializationForm(SerializationFormJSON); err != nil {
 		t.Fatal(err)
 	}
-	outJSON, _, _, _, err := m.Encode()
+	outJSON, err := m.Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,8 +114,8 @@ func TestEncodeFrameLayout(t *testing.T) {
 
 // TestEncodeUnregisteredType 验证未注册类型编码时报错。
 func TestEncodeUnregisteredType(t *testing.T) {
-	m := NewMessageProto(1, &pb.AddressBook{})
-	if _, _, _, _, err := m.Encode(); err == nil {
+	m := NewMessageProto(1, &pb.ProxyToGate{})
+	if _, err := m.Encode(); err == nil {
 		t.Fatal("expected unregistered message type error")
 	}
 }
@@ -132,7 +132,7 @@ func TestDecodeFrameChecks(t *testing.T) {
 		{"header overflow", []byte{10, 0, 1, 2}, ErrHeaderLengthOverflow},
 	}
 	for _, tt := range tests {
-		_, _, _, err := Decode(tt.bs)
+		_, err := Decode(tt.bs)
 		if tt.want == nil {
 			if err == nil {
 				t.Errorf("%s: expected error, got nil", tt.name)
@@ -150,7 +150,7 @@ func TestDecodeUnknownMsgID(t *testing.T) {
 	bs := make([]byte, 2+HeaderSize)
 	binary.LittleEndian.PutUint16(bs[:2], HeaderSize)
 	binary.LittleEndian.PutUint32(bs[2:6], 999999)
-	if _, _, _, err := Decode(bs); err == nil {
+	if _, err := Decode(bs); err == nil {
 		t.Fatal("expected unregistered message id error")
 	}
 }
@@ -169,17 +169,15 @@ func TestEncodeDecodeRoundTrip(t *testing.T) {
 		if err := SetDefaultSerializationForm(form); err != nil {
 			t.Fatal(err)
 		}
-		out, _, _, _, err := NewMessageProto(7, want).Encode()
+		out, err := NewMessageProto(7, want).Encode()
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, headerLen, bodyLen, err := Decode(out)
+		got, err := Decode(out)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if headerLen != HeaderSize || bodyLen != len(out)-2-HeaderSize {
-			t.Fatalf("form %s: headerLen = %d, bodyLen = %d", form, headerLen, bodyLen)
-		}
+		// 帧布局断言已由 TestEncodeFrameLayout 覆盖，这里只验证语义还原
 		if got.MsgID != testMsgID || got.Seq != 7 {
 			t.Fatalf("form %s: MsgID = %d, Seq = %d, want %d, 7", form, got.MsgID, got.Seq, testMsgID)
 		}
@@ -201,22 +199,17 @@ func TestGenerateEventParseEventRoundTrip(t *testing.T) {
 		if err := SetDefaultSerializationForm(form); err != nil {
 			t.Fatal(err)
 		}
-		bs, name, headerLen, bodyLen, err := GenerateEvent(7, want)
+		// 帧布局断言已由 TestEncodeFrameLayout 覆盖，这里只验证语义还原
+		bs, err := GenerateEvent(7, want)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if headerLen != HeaderSize || bodyLen != len(bs)-2-HeaderSize {
-			t.Fatalf("form %s: headerLen = %d, bodyLen = %d", form, headerLen, bodyLen)
-		}
-		seq, e, typeStr, _, _, err := ParseEvent(bs)
+		seq, e, err := ParseEvent(bs)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if seq != 7 {
 			t.Fatalf("form %s: seq = %d, want 7", form, seq)
-		}
-		if typeStr != name {
-			t.Fatalf("form %s: typeStr = %q, name = %q", form, typeStr, name)
 		}
 		assertEqualProtoInternal(t, want, e.(*pb.ProtoInternal))
 	}

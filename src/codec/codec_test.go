@@ -309,10 +309,10 @@ func TestMsgSerializerEmptyFields(t *testing.T) {
 func TestMsgSerializerRejectsUnsupportedMessage(t *testing.T) {
 	serializer := MsgSerializer{}
 
-	if _, err := serializer.Marshal(&pb.Person{}); err == nil {
+	if _, err := serializer.Marshal(&pb.GateToProxy{}); err == nil {
 		t.Fatalf("expected marshal error for unsupported message")
 	}
-	if err := serializer.Unmarshal(nil, &pb.Person{}); err == nil {
+	if err := serializer.Unmarshal(nil, &pb.GateToProxy{}); err == nil {
 		t.Fatalf("expected unmarshal error for unsupported message")
 	}
 }

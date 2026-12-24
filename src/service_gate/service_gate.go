@@ -26,7 +26,7 @@ type ServiceGate struct {
 	gsConn    net.Conn
 	proxyConn net.Conn
 	h         MessageHandler
-	msgChan   chan *pb.ProtoInternal
+	msgChan   chan *pb.ProtoInternal // 内部消息队列；指针传递避免锁值拷贝
 	stopOnce  sync.Once
 	//*gnet.EventServer
 	*gnet.BuiltinEventEngine
