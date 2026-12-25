@@ -36,7 +36,7 @@ func FormatDateTime(layout string, t time.Time) string {
 	case TimeFormat6:
 		return t.Format("15:04")
 	case TimeFormat7:
-		return t.Format("2006-01-02 150405")
+		return t.Format("2006-01-02-150405")
 	case TimeFormat8:
 		return t.Format("20060102150405")
 	case TimeFormat9:
