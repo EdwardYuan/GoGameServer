@@ -1,67 +1,47 @@
 package service_gate
 
 import (
+	"io"
 	"net"
 	"strconv"
-	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"GoGameServer/src/codec"
 	"GoGameServer/src/config"
-	"GoGameServer/src/global"
 	"GoGameServer/src/lib"
 	"GoGameServer/src/pb"
+	"GoGameServer/src/protocol"
 	"GoGameServer/src/service_common"
 	"go.uber.org/zap"
 
-	"github.com/panjf2000/ants/v2"
 	gnet "github.com/panjf2000/gnet/v2"
 )
 
+// M1 只路由到一个示例 Game；不从客户端消息中接受服务名。
+const demoGame = "game_1"
+
 type ServiceGate struct {
-	err      error
-	workPool *ants.Pool
-	wg       sync.WaitGroup
 	*service_common.ServerCommon
-	gsConn    net.Conn
-	proxyConn net.Conn
-	h         MessageHandler
-	msgChan   chan *pb.ProtoInternal // 内部消息队列；指针传递避免锁值拷贝
-	stopOnce  sync.Once
-	//*gnet.EventServer
+	proxyConn   net.Conn
+	toProxy     chan []byte
+	proxyDone   chan struct{}
+	nextSession atomic.Uint64
+	sessionsMu  sync.RWMutex
+	sessions    map[uint64]gnet.Conn
+	stopOnce    sync.Once
 	*gnet.BuiltinEventEngine
 }
 
 func NewServiceGate(_name string, id int) *ServiceGate {
-	pool, err := ants.NewPool(ants.DefaultAntsPoolSize)
-	lib.SysLoggerFatal(err, "New Gate pool error")
 	return &ServiceGate{
-		workPool:     pool,
-		wg:           sync.WaitGroup{},
-		ServerCommon: service_common.NewServerCommon(_name, id),
-		msgChan:      make(chan *pb.ProtoInternal, lib.MaxMessageCount),
-		//EventServer:        new(gnet.EventServer),
+		ServerCommon:       service_common.NewServerCommon(_name, id),
+		toProxy:            make(chan []byte, 64),
+		proxyDone:          make(chan struct{}),
+		sessions:           make(map[uint64]gnet.Conn),
 		BuiltinEventEngine: new(gnet.BuiltinEventEngine),
 	}
-}
-
-func (s *ServiceGate) SendToGame(buf []byte) {
-	lib.SugarLogger.Debugf("ServiceGate SendToGame is not wired yet, dropped %d bytes", len(buf))
-}
-
-func (s *ServiceGate) SendToLogin(buf []byte) {
-	lib.SugarLogger.Debugf("ServiceGate SendToLogin is not wired yet, dropped %d bytes", len(buf))
-}
-
-// SendToDB 不一定有用，暂时不需要gate直接和dbserver交互
-func (s *ServiceGate) SendToDB(buf []byte) {}
-
-func (s *ServiceGate) Error() string {
-	if s.err != nil {
-		lib.SugarLogger.Error(s.err)
-		return "GameGate Error"
-	}
-	return ""
 }
 
 func (s *ServiceGate) Start() (err error) {
@@ -72,18 +52,14 @@ func (s *ServiceGate) Start() (err error) {
 	if err = s.ServerCommon.Start(); err != nil {
 		return err
 	}
-	go func(gg *ServiceGate) {
-		addr := "tcp://" + config.GameGateAddr + ":" + config.GameGatePort
-		err = gnet.Run(gg, addr, gnet.WithMulticore(true),
-			gnet.WithSocketRecvBuffer(lib.MaxReceiveBufCap),
-			gnet.WithLogger(lib.SugarLogger))
-		lib.FatalOnError(err, "fatal: start gnet error")
-		lib.Log(zap.InfoLevel, "gnet listening", err)
-	}(s)
 	if err = s.connectToProxy(); err != nil {
 		return err
 	}
-	// Gate 对外接收客户端连接，启动成功后注册到 etcd，供 Proxy 回包路由。
+	defer func() {
+		if err != nil {
+			_ = s.proxyConn.Close()
+		}
+	}()
 	if err = s.registerService(); err != nil {
 		return err
 	}
@@ -93,6 +69,15 @@ func (s *ServiceGate) Start() (err error) {
 	}
 
 	go s.Run()
+	go s.readProxy()
+	go func() {
+		addr := "tcp://" + net.JoinHostPort(config.GameGateAddr, config.GameGatePort)
+		err := gnet.Run(s, addr, gnet.WithMulticore(true),
+			gnet.WithSocketRecvBuffer(lib.MaxReceiveBufCap),
+			gnet.WithLogger(lib.SugarLogger))
+		lib.FatalOnError(err, "fatal: start gnet error")
+		lib.Log(zap.InfoLevel, "gnet stopped", err)
+	}()
 	return
 }
 
@@ -128,127 +113,144 @@ func (s *ServiceGate) syncProxyConnection() error {
 	if err != nil {
 		return err
 	}
-	_, err = s.proxyConn.Write(packet)
-	return err
+	return s.writeProxy(packet)
 }
 
-func (s *ServiceGate) OnTraffic(c gnet.Conn) (action gnet.Action) {
-	frameCodec := codec.DefaultFrameCodec()
-	for {
-		frame, err := frameCodec.Decode(c)
-		if err == codec.ErrIncompletePacket {
-			return
-		}
+func (s *ServiceGate) OnOpen(c gnet.Conn) ([]byte, gnet.Action) {
+	id := s.nextSession.Add(1)
+	c.SetContext(id)
+	s.sessionsMu.Lock()
+	s.sessions[id] = c
+	s.sessionsMu.Unlock()
+	return nil, gnet.None
+}
+
+func (s *ServiceGate) OnClose(c gnet.Conn, _ error) gnet.Action {
+	if id, ok := c.Context().(uint64); ok {
+		s.sessionsMu.Lock()
+		delete(s.sessions, id)
+		s.sessionsMu.Unlock()
+	}
+	return gnet.None
+}
+
+func (s *ServiceGate) OnTraffic(c gnet.Conn) gnet.Action {
+	id := c.Context().(uint64)
+	for c.InboundBuffered() >= protocol.TCPPrefixSize {
+		prefix, err := c.Peek(protocol.TCPPrefixSize)
 		if err != nil {
-			lib.LogErrorAndReturn(err, "ServiceGate decode frame error")
 			return gnet.Close
 		}
-		s.handleFrame(frame.Body)
+		n, err := protocol.TCPMessageLength(prefix)
+		if err != nil {
+			return gnet.Close
+		}
+		size := protocol.TCPPrefixSize + n
+		if c.InboundBuffered() < size {
+			return gnet.None
+		}
+		frame, err := c.Peek(size)
+		if err != nil {
+			return gnet.Close
+		}
+		// 编码时复制消息体，不能把 gnet 接收缓冲区交给写入协程。
+		packet, err := codec.EncodeMessage(&pb.ProtoInternal{
+			Cmd: pb.InternalGateToProxy, Dst: demoGame, SessionId: id,
+			Data: frame[protocol.TCPPrefixSize:],
+		})
+		if err != nil {
+			return gnet.Close
+		}
+		if _, err := c.Discard(size); err != nil {
+			return gnet.Close
+		}
+		select {
+		case <-s.proxyDone:
+			return gnet.Close
+		default:
+		}
+		select {
+		case s.toProxy <- packet:
+		default:
+			// 队列满时关闭来源连接，不阻塞网络事件循环。
+			return gnet.Close
+		}
 	}
-}
-
-func (s *ServiceGate) React(frame []byte, c gnet.Conn) (out []byte, action gnet.Action) {
-	s.handleFrame(frame)
-	return
-}
-
-func (s *ServiceGate) handleFrame(frame []byte) {
-	var err error
-	if s.workPool == nil {
-		s.workPool, err = ants.NewPool(global.DefaultPoolSize)
-		lib.LogErrorAndReturn(err, "service gate new pool error")
-	}
-	if s.workPool != nil && err == nil {
-		s.wg.Add(1)
-		go func() {
-			err := s.workPool.Submit(func() {
-				msg := &pb.ProtoInternal{}
-				err = codec.Unmarshal(frame, msg)
-				if lib.LogErrorAndReturn(err, "") {
-					return
-				}
-				switch msg.Cmd {
-				case pb.InternalGateToProxy:
-					// 目标是 Proxy 的消息直接写入已握手的 proxyConn。
-					if strings.Contains(msg.Dst, "proxy") {
-						s.SendToProxyMessage(msg)
-					}
-				case pb.InternalProxyToGate:
-					// 目标是当前 Gate 的消息进入本地处理队列。
-					if msg.Dst == "" || msg.Dst == s.Name {
-						s.msgChan <- msg
-					}
-				}
-			})
-			if err != nil {
-				lib.Log(zap.ErrorLevel, "submit message pool error", err)
-			}
-			s.wg.Done()
-		}()
-	}
+	return gnet.None
 }
 
 func (s *ServiceGate) Stop() {
 	s.stopOnce.Do(func() {
 		s.ServerCommon.Stop()
-		if s.gsConn != nil {
-			if err := s.gsConn.Close(); err != nil {
-				lib.LogIfError(err, "ServiceGate close game connection error")
-			}
-		}
 		if s.proxyConn != nil {
 			if err := s.proxyConn.Close(); err != nil {
 				lib.LogIfError(err, "ServiceGate close proxy connection error")
 			}
 		}
-		if s.workPool != nil {
-			s.workPool.Release()
-		}
-		s.wg.Wait()
 	})
 }
 
+// Run 在握手写完后启动，是业务帧唯一的写入者。
 func (s *ServiceGate) Run() {
 	for {
 		select {
-		case msg := <-s.msgChan: // TODO 线程安全
-			s.handleMessage(msg)
+		case packet := <-s.toProxy:
+			if err := s.writeProxy(packet); err != nil {
+				lib.LogIfError(err, "Gate 写入 Proxy 失败")
+				_ = s.proxyConn.Close()
+				return
+			}
+		case <-s.proxyDone:
+			return
 		case <-s.CloseChan:
-			s.Stop()
 			return
 		}
+	}
+}
+
+func (s *ServiceGate) writeProxy(packet []byte) error {
+	if err := s.proxyConn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
+	n, err := s.proxyConn.Write(packet)
+	if err == nil && n != len(packet) {
+		return io.ErrShortWrite
+	}
+	return err
+}
+
+func (s *ServiceGate) readProxy() {
+	defer close(s.proxyDone)
+	defer s.proxyConn.Close()
+	for {
+		body, err := codec.ReadFrameBody(s.proxyConn)
+		if err != nil {
+			return
+		}
+		msg := &pb.ProtoInternal{}
+		if err := codec.Unmarshal(body, msg); err != nil {
+			continue
+		}
+		s.handleMessage(msg)
 	}
 }
 
 func (s *ServiceGate) handleMessage(msg *pb.ProtoInternal) {
-	switch msg.Cmd {
-	case pb.InternalProxyToGate:
-		s.SendToGame(msg.Data)
-	default:
-		lib.SugarLogger.Debugf("ServiceGate received unsupported message cmd=%d dst=%s", msg.Cmd, msg.Dst)
-	}
-}
-
-func (s *ServiceGate) SendToProxy(data []byte) {
-	if s.proxyConn != nil {
-		_, err := s.proxyConn.Write(data)
-		if err != nil {
-			return
-		}
-	}
-}
-
-func (s *ServiceGate) SendToProxyMessage(msg *pb.ProtoInternal) {
-	if s.proxyConn == nil || msg == nil {
+	if msg.Cmd != pb.InternalProxyToGate || msg.Dst != s.Name {
 		return
 	}
-	packet, err := codec.EncodeMessage(msg)
+	s.sessionsMu.RLock()
+	conn := s.sessions[msg.SessionId]
+	s.sessionsMu.RUnlock()
+	if conn == nil {
+		return
+	}
+	packet, err := protocol.EncodeTCPFrame(msg.Data)
 	if err != nil {
-		lib.LogErrorAndReturn(err, "ServiceGate encode proxy message error")
 		return
 	}
-	if _, err := s.proxyConn.Write(packet); err != nil {
-		lib.LogErrorAndReturn(err, "ServiceGate send proxy message error")
+	if err := conn.AsyncWrite(packet, nil); err != nil {
+		lib.LogIfError(err, "Gate 写入客户端失败")
 	}
 }
 

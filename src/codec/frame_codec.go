@@ -7,10 +7,29 @@ package codec
 import (
 	"errors"
 	"fmt"
+	"io"
 
 	gnet "github.com/panjf2000/gnet/v2"
 	"google.golang.org/protobuf/proto"
 )
+
+// ReadFrameBody 从阻塞式 TCP 流读取一帧，在分配消息体前校验内部帧头。
+func ReadFrameBody(r io.Reader) ([]byte, error) {
+	var buf [MessageHeadLength]byte
+	if _, err := io.ReadFull(r, buf[:]); err != nil {
+		return nil, err
+	}
+	var head ServerMessageHead
+	head.Decode(buf[:])
+	if _, err := head.Check(); err != nil {
+		return nil, err
+	}
+	body := make([]byte, head.DataLength)
+	if _, err := io.ReadFull(r, body); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
 
 // ErrIncompletePacket 表示当前缓冲区还不足以解析出一个完整消息帧。
 var ErrIncompletePacket = errors.New("incomplete packet")
