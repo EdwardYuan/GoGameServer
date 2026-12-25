@@ -1,8 +1,10 @@
 # M3 开发计划：etcd 服务注册与发现
 
+**状态：已完成，已通过验收**。验收代码基线为 `affd68b`，真实进程测试使用临时 etcd `3.7.5`。
+
 **交付目标**：Proxy、Gate、Game 使用 etcd lease 注册。正常退出主动摘除，异常退出后记录自动过期；发现端能从快照建立地址表，并在 watch 中断或历史被压缩后恢复。M3 不改变 M2 的连接、重连和转发规则。
 
-**当前基线**：Gate/Game 启动时一次性写入 `services/<name>`；Proxy 在 `EtcdAgent` 中注册，再定时 `Put` 刷新。记录没有 lease，进程退出后可能残留。当前业务转发取决于 Proxy 的已握手连接表，Gate/Game 使用配置中的 `ProxyAddr`，不读取 etcd 地址选路。
+**M3 前的基线**：Gate/Game 启动时一次性写入 `services/<name>`；Proxy 在 `EtcdAgent` 中注册，再定时 `Put` 刷新。旧记录没有 lease，进程退出后可能残留。M3 替换了注册方式，但保留原有连接规则：业务转发取决于 Proxy 的已握手连接表，Gate/Game 使用配置中的 `ProxyAddr`，不读取 etcd 地址选路。
 
 ## 1. 固定注册记录与连接边界
 
@@ -32,13 +34,13 @@
 
 ## 4. 开发顺序与验收
 
-| 顺序 | 交付与验收 |
-| --- | --- |
-| 1. lease 注册器和三个服务接入 | `TestM3CLI` 的注册场景：真实 etcd 验证三种角色的记录都携带 lease；SIGTERM 主动摘除；SIGKILL 后记录到期。覆盖旧记录和同名冲突、撤销 lease 导致 KeepAlive 失效后的重注册，以及旧进程退出不删除已转交给新 lease 的记录。 |
-| 2. 发现读端 | `TestM3CLI/discovery` 用真实 etcd 验证快照与 watch 交界、Put/Delete 批量发布、压缩后整体替换、无 lease/非法记录过滤以及同名重新登记。`TestDiscoveryResumesFromLastEvent` 控制 watch 中断，验证按事件 revision 续订、进度确认和取消。 |
-| 3. 进程回归 | 复用 M1/M2 的 CLI 产物、独立端口和临时 etcd，新增 `TestM3CLI`。etcd 短时不可用时，用已连通的客户端验证新的 `Person` 请求仍可往返；etcd 恢复后校验记录和订阅结果收敛。等待使用条件和期限，失败输出服务与 etcd 日志。 |
+| 任务 | 状态 | 验收证据 |
+| --- | --- | --- |
+| 1. lease 注册器和三个服务接入 | 已完成 | `TestM3CLI` 验证三种角色携带 lease、SIGTERM 主动摘除、SIGKILL 后记录到期、同名冲突不覆盖、续租失效后重注册，以及旧进程退出不删除新 lease 的记录。 |
+| 2. 发现读端 | 已完成 | `TestM3CLI/discovery` 验证快照与 watch 交界、Put/Delete 批量发布、压缩后整体替换、无 lease/非法记录过滤以及同名重新登记。`TestDiscoveryResumesFromLastEvent` 验证按 revision 续订、进度确认和取消。 |
+| 3. 进程回归 | 已完成 | `TestM3CLI` 验证 etcd 停止期间，已连接客户端发出的新 `Person` 请求仍能往返；etcd 重启后，注册和订阅结果重新收敛。M1、M2 回归同时通过。 |
 
-基础检查：`go build ./...`、`go test ./...`、`go test -race ./...`、`git diff --check`。M3 用例实现后，在仓库根目录运行真实进程验收：
+基础检查均已通过：`go build ./...`、`go test ./...`、`go test -race ./...`、`git diff --check`。在仓库根目录复现真实进程验收：
 
 ```sh
 GOGAMESERVER_M1_E2E=1 go test ./src/run -run '^TestM(1|2|3)CLI$' -count=1 -v
