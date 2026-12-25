@@ -126,7 +126,18 @@ func loopbackAddresses(t *testing.T, count int) []string {
 
 type cliEnvironment struct {
 	dir, bin, config, proxyAddr, gateAddr, etcdURL string
+	etcdBin, peerURL                               string
 	store                                          *process
+}
+
+func (e *cliEnvironment) startStore(t *testing.T, label string) *process {
+	t.Helper()
+	store := startProcess(t, e.dir, label, e.etcdBin, "--data-dir", filepath.Join(e.dir, "etcd"),
+		"--listen-client-urls", e.etcdURL, "--advertise-client-urls", e.etcdURL,
+		"--listen-peer-urls", e.peerURL, "--initial-advertise-peer-urls", e.peerURL,
+		"--initial-cluster", "default="+e.peerURL)
+	store.waitLog(t, "ready to serve client requests")
+	return store
 }
 
 func (e *cliEnvironment) startService(t *testing.T, role, label string) *process {
@@ -176,12 +187,10 @@ port = "0"
 		t.Fatal(err)
 	}
 
-	store := startProcess(t, dir, "etcd", etcd, "--data-dir", filepath.Join(dir, "etcd"),
-		"--listen-client-urls", clientURL, "--advertise-client-urls", clientURL,
-		"--listen-peer-urls", peerURL, "--initial-advertise-peer-urls", peerURL,
-		"--initial-cluster", "default="+peerURL)
-	store.waitLog(t, "ready to serve client requests")
-	return &cliEnvironment{dir: dir, bin: bin, config: config, proxyAddr: proxyAddr, gateAddr: gateAddr, etcdURL: clientURL, store: store}
+	env := &cliEnvironment{dir: dir, bin: bin, config: config, proxyAddr: proxyAddr, gateAddr: gateAddr,
+		etcdBin: etcd, etcdURL: clientURL, peerURL: peerURL}
+	env.store = env.startStore(t, "etcd")
+	return env
 }
 
 func TestM1CLI(t *testing.T) {

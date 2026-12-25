@@ -6,6 +6,7 @@ import (
 	"context"
 	"net"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,6 +18,11 @@ import (
 
 func TestM3CLI(t *testing.T) {
 	env := newCLIEnvironment(t)
+	version, err := exec.Command(env.etcdBin, "--version").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%s", version)
 	cli, err := clientv3.New(clientv3.Config{Endpoints: []string{env.etcdURL}})
 	if err != nil {
 		t.Fatal(err)
@@ -49,6 +55,9 @@ func TestM3CLI(t *testing.T) {
 	gate.waitLog(t, "service gate_1 started")
 	game := env.startService(t, "game", "game")
 	game.waitLog(t, "service game_1 started")
+	if !t.Run("etcd_outage", func(t *testing.T) { testM3EtcdOutage(t, env, cli, proxy) }) {
+		return
+	}
 	leases := make(map[string]clientv3.LeaseID)
 	for _, role := range []string{"proxy", "gate", "game"} {
 		name := role + "_1"
@@ -75,13 +84,14 @@ func TestM3CLI(t *testing.T) {
 	}
 
 	// 撤销当前 lease 使 KeepAlive 失效；原进程必须恢复注册，而不是重启。
+	gameOffset := logOffset(t, game)
 	ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
 	_, err = cli.Revoke(ctx, leases["game"])
 	cancel()
 	if err != nil {
 		t.Fatal(err)
 	}
-	game.waitLog(t, "etcd registration recovered for services/game_1")
+	waitLogAfter(t, game, gameOffset, "etcd registration recovered for services/game_1")
 	recovered, _, _ := readRegistration(t, cli, "game_1")
 	if recovered == 0 || recovered == leases["game"] {
 		t.Fatalf("Game 恢复后未使用新 lease: %d", recovered)
@@ -155,6 +165,50 @@ expiry:
 		t.Fatalf("旧进程退出改变了新记录: lease=%d, want %d", lease, replacement.ID)
 	}
 	env.store.stop(t, true)
+	expectStartupFailure(t, env.startService(t, "proxy", "proxy_without_etcd"), "注册 services/proxy_1")
+}
+
+func testM3EtcdOutage(t *testing.T, env *cliEnvironment, cli *clientv3.Client, proxy *process) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	updates := make(chan service_common.DiscoverySnapshot)
+	go service_common.WatchServices(ctx, cli, func(view service_common.DiscoverySnapshot) {
+		select {
+		case updates <- view:
+		case <-ctx.Done():
+		}
+	})
+	waitView := func(current bool) {
+		t.Helper()
+		deadline := time.NewTimer(15 * time.Second)
+		defer deadline.Stop()
+		for {
+			select {
+			case view := <-updates:
+				if view.Current == current && len(view.Services) == 3 {
+					return
+				}
+			case <-deadline.C:
+				t.Fatalf("未观察到三条服务记录，Current=%t", current)
+			}
+		}
+	}
+	conn, err := net.DialTimeout("tcp", env.gateAddr, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	checkSessions(t, []net.Conn{conn}, 100)
+	waitView(true)
+	env.store.stop(t, true)
+	waitView(false)
+	proxy.waitLog(t, "etcd registration unknown for services/proxy_1")
+	checkSessions(t, []net.Conn{conn}, 101)
+	env.store = env.startStore(t, "etcd_restarted")
+	waitView(true)
+	proxy.waitLog(t, "etcd registration recovered for services/proxy_1")
+	checkSessions(t, []net.Conn{conn}, 102)
 }
 
 func readRegistration(t *testing.T, cli *clientv3.Client, name string) (clientv3.LeaseID, string, bool) {
