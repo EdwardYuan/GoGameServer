@@ -7,6 +7,7 @@ import (
 	"GoGameServer/src/codec"
 	"GoGameServer/src/pb"
 	"GoGameServer/src/protocol"
+	"GoGameServer/src/service_common"
 	gnet "github.com/panjf2000/gnet/v2"
 )
 
@@ -29,6 +30,8 @@ func (c *testConn) AsyncWrite(p []byte, _ gnet.AsyncCallback) error {
 
 func TestGateClientFramingAndSessionRouting(t *testing.T) {
 	s := NewServiceGate("gate_1", 1)
+	toProxy := make(chan []byte, 2)
+	send := func(packet []byte) error { toProxy <- packet; return nil }
 	a, b := new(testConn), new(testConn)
 	s.OnOpen(a)
 	s.OnOpen(b)
@@ -38,16 +41,16 @@ func TestGateClientFramingAndSessionRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.in = bytes.Clone(wire[:len(wire)-1])
-	if action := s.OnTraffic(a); action != gnet.None || len(s.toProxy) != 0 || len(a.in) != len(wire)-1 {
-		t.Fatal("收到半包时不应消费数据或转发")
+	if action := s.forwardTraffic(a, send); action != gnet.None || len(toProxy) != 0 || len(a.in) != len(wire)-1 {
+		t.Fatal("an incomplete frame must not be consumed or forwarded")
 	}
 	a.in = append(a.in, wire[len(wire)-1:]...)
 	b.in = bytes.Clone(wire)
-	s.OnTraffic(a)
-	s.OnTraffic(b)
+	s.forwardTraffic(a, send)
+	s.forwardTraffic(b, send)
 	for _, conn := range []*testConn{a, b} {
 		select {
-		case packet := <-s.toProxy:
+		case packet := <-toProxy:
 			body, err := codec.ReadFrameBody(bytes.NewReader(packet))
 			if err != nil {
 				t.Fatal(err)
@@ -58,24 +61,32 @@ func TestGateClientFramingAndSessionRouting(t *testing.T) {
 			}
 			if msg.Cmd != pb.InternalGateToProxy || msg.Dst != demoGame ||
 				msg.SessionId != conn.ctx.(uint64) || !bytes.Equal(msg.Data, inner) {
-				t.Fatalf("错误的上行信封：%v", msg)
+				t.Fatalf("unexpected outbound envelope: %v", msg)
 			}
 		default:
-			t.Fatal("没有转发完整帧")
+			t.Fatal("complete frame was not forwarded")
 		}
+	}
+	a.in = bytes.Clone(wire)
+	if s.OnTraffic(a) != gnet.None || len(a.in) != 0 {
+		t.Fatal("when Proxy is unavailable, Gate must consume the request and keep the client connected")
+	}
+	a.in = bytes.Clone(wire)
+	if s.forwardTraffic(a, func([]byte) error { return service_common.ErrProxyQueueFull }) != gnet.Close {
+		t.Fatal("a full queue must close the source connection")
 	}
 	reply := &pb.ProtoInternal{
 		Cmd: pb.InternalProxyToGate, Dst: s.Name, SessionId: a.ctx.(uint64), Data: inner,
 	}
 	s.handleMessage(reply)
 	if len(a.out) != 1 || !bytes.Equal(a.out[0], wire) || len(b.out) != 0 {
-		t.Fatal("回包没有只写回来源连接")
+		t.Fatal("the reply must go only to the originating connection")
 	}
 	s.OnClose(a, nil)
 	c := new(testConn)
 	s.OnOpen(c)
 	s.handleMessage(reply)
 	if len(a.out) != 1 || len(b.out) != 0 || len(c.out) != 0 {
-		t.Fatal("迟到回包不应投递到任何连接")
+		t.Fatal("a late reply must not be delivered to any connection")
 	}
 }

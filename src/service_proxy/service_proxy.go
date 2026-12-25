@@ -1,30 +1,31 @@
 package service_proxy
 
 import (
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"time"
+
 	"GoGameServer/src/codec"
 	"GoGameServer/src/config"
 	"GoGameServer/src/lib"
 	"GoGameServer/src/pb"
 	"GoGameServer/src/service_common"
-	"context"
-	"errors"
 	gnet "github.com/panjf2000/gnet/v2"
 	client "go.etcd.io/etcd/client/v3"
-	"strings"
-	"sync"
-	"time"
 )
 
-// 代理服务，主要用于服务注册与发现, 消息分发
+// ServiceProxy 负责服务注册、发现和消息路由。
 type ServiceProxy struct {
-	ProcessId int        // 进程ID ， 单机调试时用来标志每一个服务
-	info      ServerInfo // 服务端信息
+	ProcessId int // 用于单机调试时区分服务。
+	info      ServerInfo
 	*service_common.ServerCommon
 	Servers map[string]*ServerInfo
 	Agent   *EtcdAgent
 	gnet.BuiltinEventEngine
-	// ServiceConnections 保存已经通过 InternalProxySync 握手的服务连接。
-	// key 使用 serviceName，例如 game_1、gate_1。
+	// ServiceConnections 将 game_1、gate_1 等服务名映射到通过 InternalProxySync 握手绑定的连接。
 	ServiceConnections map[string]gnet.Conn
 	forward            chan routedMessage
 	mu                 sync.RWMutex
@@ -39,9 +40,9 @@ type routedMessage struct {
 
 type EtcdAgent struct {
 	Proxy *ServiceProxy
-	// RegisteredSvr 接收需要写入 etcd 的服务信息。
+	// RegisteredSvr 接收待写入 etcd 的服务记录。
 	RegisteredSvr chan ServerInfo
-	// QueryChan 使用 serviceName 查询 services/{serviceName}，不再按 id 查询。
+	// QueryChan 接收服务名，用于查询 services/{serviceName}。
 	QueryChan chan string
 	Client    *client.Client
 	ticker    time.Ticker
@@ -74,7 +75,7 @@ func (c *EtcdAgent) Start(endpoint string) error {
 
 func NewServiceProxy(_name string, id int) *ServiceProxy {
 	return &ServiceProxy{
-		ProcessId:          0, // 自己的ProcessId为0
+		ProcessId:          0, // Proxy 的进程 ID 为 0。
 		info:               NewServerInfo(int32(id), lib.GetLocalIP(lib.IPv4), _name, "proxy", 0),
 		ServerCommon:       service_common.NewServerCommon(_name, id),
 		Servers:            make(map[string]*ServerInfo, 1),
@@ -136,7 +137,7 @@ func (c *EtcdAgent) run(s *ServerInfo) {
 			}()
 		case serviceName := <-c.QueryChan:
 			go func() {
-				// 查询路径统一为 services/{serviceName}，和注册路径保持一致。
+				// 使用与注册时相同的键。
 				key := service_common.ServiceKey(serviceName)
 				if c.Client == nil {
 					return
@@ -146,9 +147,8 @@ func (c *EtcdAgent) run(s *ServerInfo) {
 				if err != nil || len(resp.Kvs) == 0 {
 					return
 				}
-				// TODO 查询结果返回 处理相应的数据 到这里说明查到了注册的服务
+				// 待办：解码并返回匹配的服务记录。
 				value := resp.Kvs[0]
-				// TODO parse value and return
 				lib.SugarLogger.Debugf("serverinfo is %+v", value)
 			}()
 		case <-c.ticker.C:
@@ -174,10 +174,11 @@ func (p *ServiceProxy) Start() (err error) {
 	if err = p.Agent.Start(config.EtcdUrl); err != nil {
 		return err
 	}
-	// Proxy 自己也注册到 etcd，方便其他服务发现代理入口。
+	// 将 Proxy 注册到 etcd，供其他服务发现。
 	p.AddrServer(&p.info)
 	go p.Run()
-	return p.listener.Start(p, config.ProxyAddr, gnet.WithMulticore(true))
+	// 即使旧 TCP 连接仍处于 TIME_WAIT，也允许立即在原地址重启。
+	return p.listener.Start(p, config.ProxyAddr, gnet.WithMulticore(true), gnet.WithReuseAddr(true))
 }
 
 func (p *ServiceProxy) OnTraffic(c gnet.Conn) (action gnet.Action) {
@@ -209,12 +210,29 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
 		if name != "" || (role != "gate" && role != "game") {
 			return gnet.Close
 		}
-		// 同连接按收帧顺序完成握手，再处理业务帧。
+		// 先写入握手确认，再发布绑定，防止其他连接转发的业务帧抢在确认之前。
+		if err := writeProxyControl(c, pb.InternalProxySyncAck, msg.Dst, 0); err != nil {
+			lib.LogIfError(err, "Proxy handshake confirmation")
+			return gnet.Close
+		}
 		c.SetContext(msg.Dst)
 		p.mu.Lock()
 		p.ServiceConnections[msg.Dst] = c
 		p.mu.Unlock()
 		lib.SugarLogger.Infof("Proxy bound service %s", msg.Dst)
+		return gnet.None
+	}
+	if msg.Cmd == pb.InternalProxyPing {
+		p.mu.RLock()
+		active := name != "" && p.ServiceConnections[name] == c
+		p.mu.RUnlock()
+		if !active {
+			return gnet.Close
+		}
+		if err := writeProxyControl(c, pb.InternalProxyPong, name, msg.SessionId); err != nil {
+			lib.LogIfError(err, "Proxy heartbeat response")
+			return gnet.Close
+		}
 		return gnet.None
 	}
 
@@ -241,7 +259,7 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
 		lib.SugarLogger.Warnf("ServiceProxy target not connected: %s", msg.Dst)
 		return gnet.None
 	}
-	// 来源只取当前有效的连接绑定，不使用对端填写的 Src。
+	// 以当前有效连接绑定的服务名作为来源，不使用对端填写的 Src。
 	msg.Src = name
 	select {
 	case p.forward <- routedMessage{conn: dst, msg: msg}:
@@ -250,6 +268,19 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
 		lib.SugarLogger.Warnf("ServiceProxy queue full; closing %s", name)
 		return gnet.Close
 	}
+}
+
+// 在连接的事件循环中调用，保证写出顺序。
+func writeProxyControl(c gnet.Conn, cmd int32, dst string, seq uint64) error {
+	packet, err := codec.EncodeMessage(&pb.ProtoInternal{Cmd: cmd, Dst: dst, SessionId: seq})
+	if err != nil {
+		return err
+	}
+	n, err := c.Write(packet)
+	if err == nil && n != len(packet) {
+		return io.ErrShortWrite
+	}
+	return err
 }
 
 func (p *ServiceProxy) OnClose(c gnet.Conn, _ error) gnet.Action {
@@ -298,12 +329,12 @@ func (p *ServiceProxy) LoadConfig(path string) error {
 }
 
 func (p *ServiceProxy) AddrServer(s *ServerInfo) {
-	// 如果proxy服务的etcd client不存在，直接退出
+	// 注册服务需要 etcd 代理。
 	if p.Agent == nil {
 		err := errors.New("no etcd agent exist")
 		lib.FatalOnError(err, "Register new service")
 	}
-	// 同时写入 etcd 和本地表；本地表供当前 Proxy 立即路由使用。
+	// 提交 etcd 写入后直接更新本地表，不等待写入完成。
 	p.Agent.RegisteredSvr <- *s
 	p.mu.Lock()
 	p.Servers[s.Name] = s
@@ -311,7 +342,7 @@ func (p *ServiceProxy) AddrServer(s *ServerInfo) {
 }
 
 func (s *ServiceProxy) HeartBeat() {
-	// 心跳阶段先刷新当前服务 JSON，不引入 lease 续约复杂逻辑。
+	// 刷新 Proxy 的服务记录，不使用 etcd 租约。
 	key := service_common.ServiceKey(s.info.Name)
 	if s.Agent == nil || s.Agent.Client == nil {
 		return

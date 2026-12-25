@@ -17,4 +17,7 @@ const (
 	InternalRPC
 	InternalGameToService
 	InternalServiceToGame
+	InternalProxySyncAck
+	InternalProxyPing
+	InternalProxyPong
 )

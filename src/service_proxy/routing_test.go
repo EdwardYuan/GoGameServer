@@ -15,6 +15,7 @@ type routingConn struct {
 	gnet.Conn
 	ctx any
 	in  []byte
+	out bytes.Buffer
 }
 
 func (c *routingConn) Context() any         { return c.ctx }
@@ -26,7 +27,8 @@ func (c *routingConn) Peek(n int) ([]byte, error) {
 	}
 	return c.in[:n], nil
 }
-func (c *routingConn) Discard(n int) (int, error) { c.in = c.in[n:]; return n, nil }
+func (c *routingConn) Discard(n int) (int, error)  { c.in = c.in[n:]; return n, nil }
+func (c *routingConn) Write(p []byte) (int, error) { return c.out.Write(p) }
 
 func TestProxyRouting(t *testing.T) {
 	logger := lib.SugarLogger
@@ -54,32 +56,49 @@ func TestProxyRouting(t *testing.T) {
 		case route := <-p.forward:
 			if route.conn != conn || route.msg.Cmd != cmd || route.msg.Src != src ||
 				route.msg.Dst != dst || route.msg.SessionId != 42 || !bytes.Equal(route.msg.Data, []byte("payload")) {
-				t.Fatalf("转发目标或信封错误：%v", route.msg)
+				t.Fatalf("unexpected forwarding destination or envelope: %v", route.msg)
 			}
 		default:
-			t.Fatal("没有转发消息")
+			t.Fatal("no message was forwarded")
 		}
 	}
 	syncMsg := func(name string) *pb.ProtoInternal {
 		return &pb.ProtoInternal{Cmd: pb.InternalProxySync, Dst: name}
 	}
+	checkControl := func(c *routingConn, cmd int32, name string, seq uint64) {
+		t.Helper()
+		body, err := codec.ReadFrameBody(&c.out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := &pb.ProtoInternal{}
+		if err := codec.Unmarshal(body, msg); err != nil || msg.Cmd != cmd || msg.Dst != name || msg.SessionId != seq {
+			t.Fatalf("unexpected control frame: %v (%v)", msg, err)
+		}
+	}
 	request := &pb.ProtoInternal{Cmd: pb.InternalGateToProxy, Src: "gate_9", Dst: "game_1", SessionId: 42, Data: []byte("payload")}
 	if feed(game, syncMsg("game_1")) != gnet.None || feed(new(routingConn), request) != gnet.Close ||
 		feed(game, request) != gnet.Close || len(p.forward) != 0 {
-		t.Fatal("未握手或角色不符的来源不应转发")
+		t.Fatal("Proxy must not forward messages from unbound connections or the wrong service role")
 	}
 	if feed(gate, syncMsg("gate_1"), request) != gnet.None {
-		t.Fatal("握手和业务帧应按顺序处理")
+		t.Fatal("Proxy must process the handshake before the business frame")
 	}
+	checkControl(gate, pb.InternalProxySyncAck, "gate_1", 0)
+	ping := &pb.ProtoInternal{Cmd: pb.InternalProxyPing, SessionId: 9}
+	if feed(new(routingConn), ping) != gnet.Close || feed(gate, ping) != gnet.None {
+		t.Fatal("only the currently bound connection may send heartbeats")
+	}
+	checkControl(gate, pb.InternalProxyPong, "gate_1", 9)
 	check(game, pb.InternalProxyToGame, "gate_1", "game_1")
 
 	reply := &pb.ProtoInternal{Cmd: pb.InternalGameToProxy, Dst: "gate_1", SessionId: 42, Data: request.Data}
 	if feed(game, reply) != gnet.None {
-		t.Fatal("合法回包不应关闭连接")
+		t.Fatal("a valid reply must not close the connection")
 	}
 	check(gate, pb.InternalProxyToGate, "game_1", "gate_1")
 	if feed(gate, request, request) != gnet.Close {
-		t.Fatal("队列已满时应关闭来源连接")
+		t.Fatal("a full queue must close the source connection")
 	}
 	check(game, pb.InternalProxyToGame, "gate_1", "game_1")
 
@@ -90,6 +109,6 @@ func TestProxyRouting(t *testing.T) {
 	check(replacement, pb.InternalProxyToGate, "game_1", "gate_1")
 	p.OnClose(replacement, nil)
 	if feed(game, reply) != gnet.None || len(p.forward) != 0 {
-		t.Fatal("目标断开后不应转发回包")
+		t.Fatal("Proxy must not forward replies to a disconnected destination")
 	}
 }

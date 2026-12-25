@@ -2,9 +2,7 @@ package service_game
 
 import (
 	"bytes"
-	"net"
 	"testing"
-	"time"
 
 	"GoGameServer/src/codec"
 	gamepb "GoGameServer/src/game/pb"
@@ -13,21 +11,19 @@ import (
 )
 
 func TestPersonEcho(t *testing.T) {
-	server, proxy := net.Pipe()
-	defer server.Close()
-	defer proxy.Close()
-	deadline := time.Now().Add(2 * time.Second)
-	server.SetDeadline(deadline)
-	proxy.SetDeadline(deadline)
-	game := &GameServer{proxyConn: server}
+	game := &GameServer{}
 	data, err := protocol.NewMessageProto(7, &gamepb.Person{Name: "测试"}).Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
-	go game.OnMessageReceived(&pb.ProtoInternal{
+	var packet []byte
+	game.onMessageReceived(&pb.ProtoInternal{
 		Cmd: pb.InternalProxyToGame, Src: "gate_2", SessionId: 42, Data: data,
+	}, func(p []byte) error {
+		packet = p
+		return nil
 	})
-	body, err := codec.ReadFrameBody(proxy)
+	body, err := codec.ReadFrameBody(bytes.NewReader(packet))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +33,6 @@ func TestPersonEcho(t *testing.T) {
 	}
 	if reply.Cmd != pb.InternalGameToProxy || reply.Dst != "gate_2" ||
 		reply.SessionId != 42 || !bytes.Equal(reply.Data, data) {
-		t.Fatalf("回显没有保留来源 Gate、会话或原始消息：%v", reply)
+		t.Fatalf("echo did not preserve the source Gate, session, or original message: %v", reply)
 	}
 }
