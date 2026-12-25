@@ -257,6 +257,7 @@ func (p *ServiceProxy) OnClose(c gnet.Conn, _ error) gnet.Action {
 	p.mu.Lock()
 	if p.ServiceConnections[name] == c {
 		delete(p.ServiceConnections, name)
+		lib.SugarLogger.Infof("Proxy unbound service %s", name)
 	}
 	p.mu.Unlock()
 	return gnet.None

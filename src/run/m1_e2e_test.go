@@ -4,6 +4,7 @@ package run_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -123,7 +124,18 @@ func loopbackAddresses(t *testing.T, count int) []string {
 	return addrs
 }
 
-func TestM1CLI(t *testing.T) {
+type cliEnvironment struct {
+	dir, bin, config, proxyAddr, gateAddr string
+	store                                 *process
+}
+
+func (e *cliEnvironment) startService(t *testing.T, role, label string) *process {
+	t.Helper()
+	return startProcess(t, e.dir, label, e.bin, "--config", e.config, "--cpuprofile=", "run", role, "1")
+}
+
+func newCLIEnvironment(t *testing.T) *cliEnvironment {
+	t.Helper()
 	if os.Getenv("GOGAMESERVER_M1_E2E") != "1" {
 		t.Skip("设置 GOGAMESERVER_M1_E2E=1 并把 etcd 加入 PATH 以运行真实进程验收")
 	}
@@ -137,7 +149,9 @@ func TestM1CLI(t *testing.T) {
 	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "GoGameServer")
-	if out, err := exec.Command("go", "build", "-o", bin, "../main").CombinedOutput(); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "go", "build", "-o", bin, "../main").CombinedOutput(); err != nil {
 		t.Fatalf("构建 CLI: %v\n%s", err, out)
 	}
 	addrs := loopbackAddresses(t, 4)
@@ -167,8 +181,15 @@ port = "0"
 		"--listen-peer-urls", peerURL, "--initial-advertise-peer-urls", peerURL,
 		"--initial-cluster", "default="+peerURL)
 	store.waitLog(t, "ready to serve client requests")
+	return &cliEnvironment{dir: dir, bin: bin, config: config, proxyAddr: proxyAddr, gateAddr: gateAddr, store: store}
+}
+
+func TestM1CLI(t *testing.T) {
+	env := newCLIEnvironment(t)
+	dir, bin, config := env.dir, env.bin, env.config
+	proxyAddr, gateAddr, store := env.proxyAddr, env.gateAddr, env.store
 	startService := func(name string) *process {
-		return startProcess(t, dir, name, bin, "--config", config, "--cpuprofile=", "run", name, "1")
+		return env.startService(t, name, name)
 	}
 	proxy := startService("proxy")
 	proxy.waitLog(t, "service proxy_1 started")
@@ -225,6 +246,10 @@ func checkEcho(addr, name string, seq int32) error {
 		return err
 	}
 	defer c.Close()
+	return checkEchoConnection(c, name, seq)
+}
+
+func checkEchoConnection(c net.Conn, name string, seq int32) error {
 	if err := c.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		return err
 	}
