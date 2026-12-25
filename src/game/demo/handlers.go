@@ -1,4 +1,4 @@
-// Package demo 提供本地示例业务，不管理玩家会话或鉴权。
+// Package demo 提供本地示例业务。
 package demo
 
 import (
@@ -12,7 +12,10 @@ func Register(server *service_game.GameServer) error {
 	if err := server.RegisterClientHandler(gamepb.MsgIDPerson, echoPerson); err != nil {
 		return err
 	}
-	return server.RegisterClientHandler(gamepb.MsgIDAddressBook, listContacts)
+	if err := server.RegisterClientHandler(gamepb.MsgIDAddressBook, listContacts); err != nil {
+		return err
+	}
+	return RegisterRooms(server, verifyLocalPlayer)
 }
 
 func echoPerson(body proto.Message) (proto.Message, error) {

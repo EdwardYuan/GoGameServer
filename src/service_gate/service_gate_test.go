@@ -13,9 +13,12 @@ import (
 
 type testConn struct {
 	gnet.Conn
-	ctx any
-	in  []byte
-	out [][]byte
+	ctx         any
+	in          []byte
+	out         [][]byte
+	buffered    int
+	closed      bool
+	deferWrites bool
 }
 
 func (c *testConn) Context() any               { return c.ctx }
@@ -23,9 +26,49 @@ func (c *testConn) SetContext(ctx any)         { c.ctx = ctx }
 func (c *testConn) InboundBuffered() int       { return len(c.in) }
 func (c *testConn) Peek(n int) ([]byte, error) { return c.in[:n], nil }
 func (c *testConn) Discard(n int) (int, error) { c.in = c.in[n:]; return n, nil }
-func (c *testConn) AsyncWrite(p []byte, _ gnet.AsyncCallback) error {
+func (c *testConn) OutboundBuffered() int      { return c.buffered }
+func (c *testConn) Close() error               { c.closed = true; return nil }
+func (c *testConn) AsyncWrite(p []byte, callback gnet.AsyncCallback) error {
 	c.out = append(c.out, bytes.Clone(p))
+	if callback != nil && !c.deferWrites {
+		return callback(c, nil)
+	}
 	return nil
+}
+
+func TestGateClosesSlowClient(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		pending bool
+	}{
+		{name: "event loop backlog", pending: true},
+		{name: "socket backlog"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewServiceGate("gate_1", 1)
+			slow, other := &testConn{deferWrites: tc.pending}, new(testConn)
+			s.OnOpen(slow)
+			s.OnOpen(other)
+			if !tc.pending {
+				slow.buffered = maxClientOutput
+			}
+			reply := &pb.ProtoInternal{
+				Cmd: pb.InternalProxyToGate, Dst: s.Name, SessionId: slow.ctx.(uint64),
+				Data: make([]byte, protocol.MaxTCPMessageSize),
+			}
+			for range 3 {
+				s.handleMessage(reply)
+			}
+			if !slow.closed || len(slow.out) > 2 {
+				t.Fatalf("slow client: closed=%v, queued=%d", slow.closed, len(slow.out))
+			}
+			reply.SessionId = other.ctx.(uint64)
+			s.handleMessage(reply)
+			if other.closed || len(other.out) != 1 {
+				t.Fatal("slow client affected another connection")
+			}
+		})
+	}
 }
 
 func TestGateClientFramingAndSessionRouting(t *testing.T) {

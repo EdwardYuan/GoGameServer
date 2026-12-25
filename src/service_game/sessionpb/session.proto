@@ -1,0 +1,16 @@
+syntax = "proto3";
+package session;
+option go_package = "GoGameServer/src/service_game/sessionpb";
+
+message Login {
+  string credential = 1;
+}
+
+message LoginResult {
+  uint64 session_id = 1;
+  string player_id = 2;
+}
+
+message Rejection {
+  string code = 1;
+}

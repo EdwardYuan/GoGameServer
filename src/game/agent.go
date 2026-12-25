@@ -1,83 +1,49 @@
 package game
 
-import (
-	"GoGameServer/network"
-	gamepb "GoGameServer/src/game/pb"
-	"GoGameServer/src/lib"
-)
-
-const MaxAgent = 10000
-
-// Agent 是单个玩家在游戏核心中的载体：框架（service_game）把解码后
-// 的客户端消息作为事件投递到 Recv，由 Run 消费并分发给游戏逻辑。
+// Agent owns the in-memory business state of one player for the lifetime of
+// their session. The Game executor owns it; transport connections live at Gate.
 type Agent struct {
-	OpenId    string
-	P         *Player
-	Recv      chan lib.SeqEvent
-	CloseChan chan int
+	player *Player
 }
 
-// handle 是游戏逻辑入口：按事件的消息类型分发到对应处理函数。
-// 这里的类型即游戏契约（src/game/pb），替换游戏项目时改这里。
-func (a *Agent) handle(se lib.SeqEvent) {
-	switch e := se.Event.(type) {
-	case *gamepb.AddressBook:
-		// TODO: 游戏自己的业务逻辑（示例契约消息）
-		_ = e
-	case *gamepb.Person:
-		// TODO: 游戏自己的业务逻辑（示例契约消息）
-		_ = e
-	}
+// Player returns the same object across reconnects and connection replacement.
+// Access it only from the owning Game executor.
+func (a *Agent) Player() *Player {
+	return a.player
 }
 
-// Run 是 agent 的事件循环，直到收到关闭信号退出。
-func (a *Agent) Run() {
-	for {
-		select {
-		case se, ok := <-a.Recv:
-			if !ok {
-				// Recv 被关闭意味着客户端已断开，agent 随之退出
-				return
-			}
-			a.handle(se)
-		case <-a.CloseChan:
-			return
-		}
-	}
-}
-
-// AgentManager 管理全部玩家的 agent，以玩家 ID 索引。
+// AgentManager indexes players by their verified identity. One Game instance
+// owns one manager and accesses it from its business loop.
 type AgentManager struct {
-	Agents map[int64]*Agent
+	agents map[string]*Agent
 }
 
 func NewAgentManager() *AgentManager {
-	return &AgentManager{
-		Agents: make(map[int64]*Agent),
-	}
+	return &AgentManager{agents: make(map[string]*Agent)}
 }
 
-func (am *AgentManager) GetAgent(playerId int64) *Agent {
-	if am.Agents != nil {
-		return am.Agents[playerId]
-	}
-	return nil
+func (m *AgentManager) GetAgent(playerID string) (*Agent, bool) {
+	agent, ok := m.agents[playerID]
+	return agent, ok
 }
 
-func (am *AgentManager) GetPlayer(playerId int64) *Player {
-	if am.Agents != nil {
-		return am.Agents[playerId].P
+func (m *AgentManager) GetPlayer(playerID string) (*Player, bool) {
+	agent, ok := m.GetAgent(playerID)
+	if !ok {
+		return nil, false
 	}
-	return nil
+	return agent.Player(), true
 }
 
-// NewAgent 创建玩家 agent 并初始化事件通道；框架向 Recv 投递事件、
-// 向 CloseChan 发送结束信号。
-func (am *AgentManager) NewAgent(s *network.Session, playerId int64) *Agent {
-	agent := Agent{
-		Recv:      make(chan lib.SeqEvent),
-		CloseChan: make(chan int),
+func (m *AgentManager) CreateAgent(playerID string) *Agent {
+	if agent, exists := m.agents[playerID]; exists {
+		return agent
 	}
-	am.Agents[playerId] = &agent
-	return &agent
+	agent := &Agent{player: &Player{identity: playerID}}
+	m.agents[playerID] = agent
+	return agent
+}
+
+func (m *AgentManager) RemoveAgent(playerID string) {
+	delete(m.agents, playerID)
 }

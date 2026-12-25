@@ -1,11 +1,5 @@
 package pb
 
-const (
-	CMD_INTERNAL_PLAYER_LOGIN = iota + 2000000
-	CMD_INTERNAL_PLAYER_LOGOUT
-	CMD_INTERNAL_PLAYER_TO_GAME_MESSAGE
-)
-
 type PbInternalCmd int32
 
 const (
@@ -20,4 +14,6 @@ const (
 	InternalProxySyncAck
 	InternalProxyPing
 	InternalProxyPong
+	InternalClientDisconnected
+	InternalCloseClient
 )

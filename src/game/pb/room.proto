@@ -1,0 +1,21 @@
+syntax = "proto3";
+package pb;
+option go_package = "/game/pb;gamepb";
+
+message JoinRoom {
+  string room_id = 1;
+}
+
+message ChangeRoom {
+  int32 value = 1;
+}
+
+message GetRoom {}
+
+// Replies echo the request sequence; peer updates use sequence zero.
+message RoomSnapshot {
+  string room_id = 1;
+  repeated string players = 2;
+  int32 value = 3;
+  uint64 revision = 4;
+}

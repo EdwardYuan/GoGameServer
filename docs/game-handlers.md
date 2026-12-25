@@ -6,4 +6,6 @@
 
 处理函数同步运行在 Game 的业务循环中，不应长时间阻塞。返回 `nil, nil` 表示不回复；未知或未绑定的消息、非法响应以及处理错误不会产生客户端错误回包。M4 不引入 SDK、RPC、玩家会话或鉴权。
 
-仓库内的注册、回包与业务内容测试可用 `go test ./src/service_game ./src/game/demo` 运行。若工作区保留了包含 `TestM4CLI` 的本地进程测试文件（`src/run/m1_e2e_test.go` 被 Git 忽略），可用 `GOGAMESERVER_M1_E2E=1 go test ./src/run -run '^TestM4CLI$' -count=1 -v` 验证同一 TCP 连接上的两种业务往返。
+运行 `./scripts/gen-proto-go.sh` 生成协议代码后，可用 `go test ./src/service_game ./src/game/demo` 验证注册、回包与业务内容。本地保留 `src/run/m1_e2e_test.go` 和 `src/run/m5_e2e_test.go` 时，可用 `GOGAMESERVER_M1_E2E=1 go test ./src/run -run '^(TestM4CLI|TestM5CLI)$' -count=1 -v` 运行真实进程验收；这两个验收文件不随仓库分发。
+
+需要鉴权、会话或定向推送的业务可参考 [M5 双人房间示例](../src/game/demo/rooms.go) 使用玩家会话 API。

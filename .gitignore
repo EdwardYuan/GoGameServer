@@ -17,8 +17,11 @@ bin/*.prof
 /bin/GameGate
 /bin/LoginGate
 /bin/proxy
+*.pb
+*.pb.go
 src/run/m1_e2e_test.go
 src/run/m2_e2e_test.go
 src/run/m3_discovery_test.go
 src/run/m3_e2e_test.go
+src/run/m5_e2e_test.go
 docs/design/

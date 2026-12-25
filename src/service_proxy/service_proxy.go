@@ -128,6 +128,10 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
 		srcRole, dstRole, msg.Cmd = "gate", "game", pb.InternalProxyToGame
 	case pb.InternalGameToProxy:
 		srcRole, dstRole, msg.Cmd = "game", "gate", pb.InternalProxyToGate
+	case pb.InternalClientDisconnected:
+		srcRole, dstRole = "gate", "game"
+	case pb.InternalCloseClient:
+		srcRole, dstRole = "game", "gate"
 	default:
 		return gnet.Close
 	}

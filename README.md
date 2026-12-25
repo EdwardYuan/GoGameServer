@@ -10,6 +10,16 @@ a simple message driven game server in go.
 * etcd
 ### Build
 
+Generated protobuf files are kept locally. Install `protoc` and put `protoc-gen-go`
+on your `PATH`:
+
+```sh
+go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+./scripts/build.sh
+```
+
+To generate the Go types without building the server, run
+`./scripts/gen-proto-go.sh` before `go test ./...`.
 
 ### Run
 * Linux

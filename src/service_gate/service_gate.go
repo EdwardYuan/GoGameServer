@@ -2,9 +2,11 @@ package service_gate
 
 import (
 	"errors"
+	"math/rand/v2"
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"GoGameServer/src/codec"
 	"GoGameServer/src/config"
@@ -19,12 +21,21 @@ import (
 // 只路由到示例 Game，客户端不能指定目标服务。
 const demoGame = "game_1"
 
+const maxClientOutput = 2 * (protocol.MaxTCPMessageSize + protocol.TCPPrefixSize)
+
+type clientConnection struct {
+	conn    gnet.Conn
+	opened  time.Time
+	pending atomic.Int64
+	closing atomic.Bool
+}
+
 type ServiceGate struct {
 	*service_common.ServerCommon
 	proxy        *service_common.ProxyLink
 	nextSession  atomic.Uint64
 	sessionsMu   sync.RWMutex
-	sessions     map[uint64]gnet.Conn
+	sessions     map[uint64]*clientConnection
 	stopOnce     sync.Once
 	listener     service_common.Listener
 	registration *service_common.Registration
@@ -34,9 +45,10 @@ type ServiceGate struct {
 func NewServiceGate(_name string, id int) *ServiceGate {
 	s := &ServiceGate{
 		ServerCommon:       service_common.NewServerCommon(_name, id),
-		sessions:           make(map[uint64]gnet.Conn),
+		sessions:           make(map[uint64]*clientConnection),
 		BuiltinEventEngine: new(gnet.BuiltinEventEngine),
 	}
+	s.nextSession.Store(rand.Uint64())
 	s.proxy = service_common.NewProxyLink(s.Name, func(msg *pb.ProtoInternal, _ func([]byte) error) {
 		s.handleMessage(msg)
 	})
@@ -65,7 +77,8 @@ func (s *ServiceGate) Start() (err error) {
 		return err
 	}
 	if err = s.listener.Start(s, "tcp://"+bind, gnet.WithMulticore(true),
-		gnet.WithSocketRecvBuffer(lib.MaxReceiveBufCap), gnet.WithLogger(lib.SugarLogger)); err != nil {
+		gnet.WithSocketRecvBuffer(lib.MaxReceiveBufCap), gnet.WithSocketSendBuffer(64*1024),
+		gnet.WithTicker(true), gnet.WithLogger(lib.SugarLogger)); err != nil {
 		return err
 	}
 	info := service_common.NewServerInfo(int32(s.Id), s.Name, "gate", host, port)
@@ -77,11 +90,14 @@ func (s *ServiceGate) Start() (err error) {
 }
 
 func (s *ServiceGate) OnOpen(c gnet.Conn) ([]byte, gnet.Action) {
+	s.sessionsMu.Lock()
+	defer s.sessionsMu.Unlock()
+	if len(s.sessions) >= lib.MaxOnlineClientCount {
+		return nil, gnet.Close
+	}
 	id := s.nextSession.Add(1)
 	c.SetContext(id)
-	s.sessionsMu.Lock()
-	s.sessions[id] = c
-	s.sessionsMu.Unlock()
+	s.sessions[id] = &clientConnection{conn: c, opened: time.Now()}
 	return nil, gnet.None
 }
 
@@ -90,8 +106,30 @@ func (s *ServiceGate) OnClose(c gnet.Conn, _ error) gnet.Action {
 		s.sessionsMu.Lock()
 		delete(s.sessions, id)
 		s.sessionsMu.Unlock()
+		packet, err := codec.EncodeMessage(&pb.ProtoInternal{
+			Cmd: pb.InternalClientDisconnected, Dst: demoGame, SessionId: id,
+		})
+		if err == nil {
+			err = s.proxy.Send(packet)
+		}
+		// Game also expires idle bindings if the notification cannot be delivered.
+		if !errors.Is(err, service_common.ErrProxyUnavailable) {
+			lib.LogIfError(err, "Gate notify client disconnect")
+		}
 	}
 	return gnet.None
+}
+
+func (s *ServiceGate) OnTick() (time.Duration, gnet.Action) {
+	cutoff := time.Now().Add(-lib.MaxClientConnectionAge)
+	s.sessionsMu.RLock()
+	defer s.sessionsMu.RUnlock()
+	for _, client := range s.sessions {
+		if client.opened.Before(cutoff) {
+			client.close()
+		}
+	}
+	return time.Minute, gnet.None
 }
 
 func (s *ServiceGate) OnTraffic(c gnet.Conn) gnet.Action {
@@ -141,8 +179,8 @@ func (s *ServiceGate) Stop() {
 	s.stopOnce.Do(func() {
 		s.ServerCommon.Stop()
 		s.registration.Stop()
-		s.proxy.Stop()
 		lib.LogIfError(s.listener.Stop(), "ServiceGate stop listener")
+		s.proxy.Stop()
 	})
 }
 
@@ -151,21 +189,48 @@ func (s *ServiceGate) Run() {
 }
 
 func (s *ServiceGate) handleMessage(msg *pb.ProtoInternal) {
-	if msg.Cmd != pb.InternalProxyToGate || msg.Dst != s.Name {
+	if (msg.Cmd != pb.InternalProxyToGate && msg.Cmd != pb.InternalCloseClient) || msg.Dst != s.Name {
 		return
 	}
 	s.sessionsMu.RLock()
-	conn := s.sessions[msg.SessionId]
+	client := s.sessions[msg.SessionId]
 	s.sessionsMu.RUnlock()
-	if conn == nil {
+	if client == nil {
+		return
+	}
+	if msg.Cmd == pb.InternalCloseClient {
+		client.close()
+		return
+	}
+	if client.closing.Load() {
 		return
 	}
 	packet, err := protocol.EncodeTCPFrame(msg.Data)
 	if err != nil {
 		return
 	}
-	if err := conn.AsyncWrite(packet, nil); err != nil {
+	size := int64(len(packet))
+	if client.pending.Add(size) > maxClientOutput {
+		client.pending.Add(-size)
+		client.close()
+		return
+	}
+	if err := client.conn.AsyncWrite(packet, func(conn gnet.Conn, err error) error {
+		client.pending.Add(-size)
+		if err != nil || conn.OutboundBuffered() >= maxClientOutput {
+			client.close()
+		}
+		return nil
+	}); err != nil {
+		client.pending.Add(-size)
+		client.close()
 		lib.LogIfError(err, "Gate 写入客户端失败")
+	}
+}
+
+func (c *clientConnection) close() {
+	if c.closing.CompareAndSwap(false, true) {
+		lib.LogIfError(c.conn.Close(), "Gate close client")
 	}
 }
 
