@@ -104,8 +104,6 @@ trap cleanup EXIT INT TERM
 
 gate_host="$(config_value gamegate addr)"
 gate_port="$(config_value gamegate port)"
-db_host="$(config_value dbserver addr)"
-db_port="$(config_value dbserver port)"
 proxy_addr="$(config_value proxy addr)"
 proxy_host="$(host_from_addr "$proxy_addr")"
 proxy_port="$(port_from_addr "$proxy_addr")"
@@ -117,9 +115,8 @@ if ! is_port_open "$etcd_host" "$etcd_port"; then
   echo "warning: etcd is not reachable on $etcd_host:$etcd_port; proxy may fail to start"
 fi
 
-start_service gate 0 "$gate_host" "$gate_port"
-start_service dbserver 0 "$db_host" "$db_port"
 start_service proxy 0 "$proxy_host" "$proxy_port"
+start_service gate 0 "$gate_host" "$gate_port"
 
 echo "starting game..."
-"$BIN" run game 0
+"$BIN" run game 1

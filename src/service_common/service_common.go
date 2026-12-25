@@ -2,6 +2,7 @@ package service_common
 
 import (
 	"GoGameServer/src/config"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -74,18 +75,10 @@ func (s *ServerCommon) Stop() {
 		if s.SvrTick != nil {
 			s.SvrTick.Stop()
 		}
+		if s.CloseChan != nil {
+			close(s.CloseChan)
+		}
 	})
-}
-
-func (s *ServerCommon) NotifyStop() {
-	if s.CloseChan == nil {
-		return
-	}
-	// 使用非阻塞发送，避免重复停止或无人接收时卡住调用方。
-	select {
-	case s.CloseChan <- 1:
-	default:
-	}
 }
 
 // LoadConfig 只负责把配置读入全局 config，不在这里 fatal。
@@ -112,10 +105,11 @@ func (s *ServerCommon) LoadConfig(path string) error {
 	config.EtcdUrl = viper.GetString("etcd.endpoints")
 	config.ProxyAddr = viper.GetString("proxy.addr")
 	config.ProxyPort = viper.GetString("proxy.port")
-	// 兼容当前配置里 proxy.addr 已经包含端口的写法。
-	if config.ProxyPort == "" && strings.Contains(config.ProxyAddr, ":") {
-		parts := strings.Split(config.ProxyAddr, ":")
-		config.ProxyPort = parts[len(parts)-1]
+	// 统一监听和拨号的地址，兼容 addr 已经包含端口的写法。
+	if _, port, err := net.SplitHostPort(config.ProxyAddr); err == nil {
+		config.ProxyPort = port
+	} else if config.ProxyAddr != "" && config.ProxyPort != "" {
+		config.ProxyAddr = net.JoinHostPort(strings.Trim(config.ProxyAddr, "[]"), config.ProxyPort)
 	}
 	return nil
 }

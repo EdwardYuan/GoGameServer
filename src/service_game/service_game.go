@@ -15,16 +15,11 @@ import (
 	"GoGameServer/src/pb"
 	"GoGameServer/src/protocol"
 	"GoGameServer/src/service_common"
-	"github.com/spf13/viper"
-	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 )
 
 type GameServer struct {
 	*service_common.ServerCommon
-	wg           sync.WaitGroup
-	gateConn     net.Conn
-	dbConn       net.Conn
 	proxyConn    net.Conn
 	recvChan     chan *pb.ProtoInternal // 网络 goroutine 投递已拆帧的内部消息，业务循环消费
 	clients      map[uint64]*Client     // gate发过来的SessionId到角色的映射
@@ -41,7 +36,6 @@ func NewGameServer(_name string, id int) *GameServer {
 	lib.SugarLogger.Info("Service ", _name, " created")
 	return &GameServer{
 		ServerCommon: service_common.NewServerCommon(_name, id),
-		wg:           sync.WaitGroup{},
 		recvChan:     make(chan *pb.ProtoInternal, lib.MaxMessageCount),
 		clients:      make(map[uint64]*Client, lib.MaxOnlineClientCount),
 		AgentManager: game.NewAgentManager(),
@@ -57,19 +51,8 @@ func (gs *GameServer) Start() (err error) {
 		return err
 	}
 	lib.SugarLogger.Info("Service ", gs.Name, " Start...")
-	// 连接Gate
-	err = gs.connectToGate()
-	if err != nil {
-		return err
-	}
-	// 连接DBServer
-	err = gs.connectToDBServer()
-	if err != nil {
-		return err
-	}
-	// 连接Proxy
-	err = gs.connectToProxy()
-	if err != nil {
+	// M1 的 Game 只经 Proxy 收发消息，不直接连接 Gate 或 DB。
+	if gs.proxyConn, err = net.DialTimeout("tcp", config.ProxyAddr, 5*time.Second); err != nil {
 		return err
 	}
 	// 基础依赖连接成功后再注册自身，避免 etcd 中出现不可用的 game 实例。
@@ -107,45 +90,7 @@ func (gs *GameServer) syncProxyConnection() error {
 	if err != nil {
 		return err
 	}
-	_, err = gs.proxyConn.Write(packet)
-	return err
-}
-
-func (gs *GameServer) connectToProxy() (err error) {
-	proxyAddr := viper.GetString("proxy.addr")
-	if port := viper.GetString("proxy.port"); port != "" {
-		proxyAddr = proxyAddr + ":" + port
-	}
-	gs.proxyConn, err = net.DialTimeout("tcp", proxyAddr, 15*time.Second)
-	lib.LogIfError(err, "connect to proxy")
-	if gs.proxyConn != nil {
-		lib.Log(zap.InfoLevel, "Connected to Proxy successfully", err)
-	}
-	return
-}
-
-func (gs *GameServer) connectToGate() (err error) {
-	gateCfg := viper.Sub("gamegate")
-	addr := gateCfg.GetString("addr")
-	port := gateCfg.GetString("port")
-	gs.gateConn, err = net.DialTimeout("tcp", addr+":"+port, 15*time.Second)
-	lib.LogIfError(err, "connect to gate error")
-	if gs.gateConn != nil {
-		lib.Log(zap.InfoLevel, "Connected to GameGate successfully.", err)
-	}
-	return err
-}
-
-func (gs *GameServer) connectToDBServer() (err error) {
-	dbConfig := viper.Sub("dbserver")
-	addr := dbConfig.GetString("addr")
-	port := dbConfig.GetString("port")
-	gs.dbConn, err = net.DialTimeout("tcp", addr+":"+port, 15*time.Second)
-	lib.LogIfError(err, "connect to db error")
-	if gs.dbConn != nil {
-		lib.Log(zap.InfoLevel, "Connected to DBServer successfully", err)
-	}
-	return err
+	return gs.writeProxy(packet)
 }
 
 func (gs *GameServer) netLoop() {
@@ -157,7 +102,11 @@ func (gs *GameServer) netLoop() {
 	for {
 		n, err := gs.proxyConn.Read(buf)
 		if err != nil {
-			lib.LogIfError(err, "GameServer read proxy error")
+			select {
+			case <-gs.CloseChan:
+			default:
+				lib.LogIfError(err, "GameServer read proxy error")
+			}
 			return
 		}
 		gs.readBuffer = append(gs.readBuffer, buf[:n]...)
@@ -191,22 +140,11 @@ func (gs *GameServer) netLoop() {
 func (gs *GameServer) Stop() {
 	gs.stopOnce.Do(func() {
 		gs.ServerCommon.Stop()
-		if gs.dbConn != nil {
-			if err := gs.dbConn.Close(); err != nil {
-				lib.LogIfError(err, "Close DB Connection Error")
-			}
-		}
-		if gs.gateConn != nil {
-			if err := gs.gateConn.Close(); err != nil {
-				lib.LogIfError(err, "Close Gate Connection Error")
-			}
-		}
 		if gs.proxyConn != nil {
 			if err := gs.proxyConn.Close(); err != nil {
 				lib.LogIfError(err, "Close Proxy Connection Error")
 			}
 		}
-		gs.wg.Wait()
 		lib.SugarLogger.Info("Service ", gs.Name, " Stopped.")
 	})
 }
@@ -302,6 +240,16 @@ func (gs *GameServer) replyToClient(request *pb.ProtoInternal) error {
 	if err != nil {
 		return err
 	}
-	_, err = gs.proxyConn.Write(packet)
+	return gs.writeProxy(packet)
+}
+
+func (gs *GameServer) writeProxy(packet []byte) error {
+	if err := gs.proxyConn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
+	n, err := gs.proxyConn.Write(packet)
+	if err == nil && n != len(packet) {
+		return io.ErrShortWrite
+	}
 	return err
 }

@@ -4,7 +4,7 @@
 
 ## 0. 确认 M0 前置
 
-当前基线中，`StartServer` 在 `Start()` 后返回，Game 仍强制直连 Gate 和 DB。协议单测可以先做，但三进程验收前须完成 M0 的 CLI 生命周期、去除不必要的直连、独立端口与配置、可验证的就绪和退出。若一起开发，先单独提交 M0，不用测试专用入口绕过真实 CLI。当前 demo 仍启动 etcd，不启动 DB、Login、RabbitMQ 或 CacheServer。
+M1 验收所需的 M0 前置已接入真实 CLI：`StartServer` 在前台等待退出信号，Game 只连接 Proxy，Gate 和 Proxy 等监听就绪后才报告启动完成。进程测试使用临时端口和配置，并等待 Proxy 确认 Gate 与 Game 已握手。demo 仍启动 etcd，不启动 DB、Login、RabbitMQ 或 CacheServer。见下方[复现命令](#真实进程验收命令)。
 
 ## 1. 定稿并测试客户端 TCP 定界
 
@@ -38,6 +38,16 @@
 1. **协议单测**：锁定步骤 1 的线上格式与多帧行为。
 2. **连接和路由测试**：握手帧与首条业务帧在同一次写入中仍按顺序处理；拒绝未绑定来源；验证四跳路由命令及来源 Gate；用可控制的回包时机测试「关闭旧会话 → 接入新客户端 → 注入旧回包」，断言丢弃而非误投。
 3. **真实进程测试**：构建同一个二进制，使用临时配置启动 etcd → Proxy → Gate/Game。提交可复用的 Go 测试客户端；至少两个客户端并发发送相同 `Seq`、不同内容的 `Person`，分别断言消息类型、内容与 `Seq`。使用读写期限和明确就绪条件，失败保留子进程日志，退出时清理所有子进程。
-4. **合并前检查**：运行 `go build ./...`、`go test ./...` 和 `go test -race ./...`；在 README 记录真实进程测试的实际执行命令、依赖和配置。只通过基础命令不算 M1 完成。
+4. **合并前检查**：运行 `go build ./...`、`go test ./...` 和 `go test -race ./...`。真实进程测试需单独启用；只通过基础命令不算 M1 完成。
 
 建议按「协议与单测 → 双向路由及回显 → 进程测试与复现说明」三个可独立审查的变更提交；M0 前置独立处理。
+
+### 真实进程验收命令
+
+在 Linux 或 macOS 上，把 `etcd` 3.5.x 加入 `PATH`，从仓库根目录运行：
+
+```sh
+GOGAMESERVER_M1_E2E=1 go test ./src/run -run '^TestM1CLI$' -count=1 -v
+```
+
+测试构建一次 CLI，使用临时配置和本地端口启动 etcd、Proxy、Gate 和 Game，不需要 DB、Login、RabbitMQ 或 Redis。Proxy 确认 Gate 和 Game 已握手后，两个 TCP 客户端并发发送相同 `Seq`、不同内容的 `Person` 请求，各自校验原样回显。测试还检查三个服务收到 `SIGTERM` 后正常退出、监听端口可复用，以及缺少 Proxy 时 Gate 会明确报错退出。失败时打印子进程日志。

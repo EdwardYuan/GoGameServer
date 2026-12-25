@@ -22,13 +22,14 @@ type ServiceProxy struct {
 	*service_common.ServerCommon
 	Servers map[string]*ServerInfo
 	Agent   *EtcdAgent
-	gnet.EventHandler
+	gnet.BuiltinEventEngine
 	// ServiceConnections 保存已经通过 InternalProxySync 握手的服务连接。
 	// key 使用 serviceName，例如 game_1、gate_1。
 	ServiceConnections map[string]gnet.Conn
 	forward            chan routedMessage
 	mu                 sync.RWMutex
 	stopOnce           sync.Once
+	listener           service_common.Listener
 }
 
 type routedMessage struct {
@@ -175,13 +176,8 @@ func (p *ServiceProxy) Start() (err error) {
 	}
 	// Proxy 自己也注册到 etcd，方便其他服务发现代理入口。
 	p.AddrServer(&p.info)
-	go func() {
-		if err := gnet.Run(p, config.ProxyAddr, gnet.WithMulticore(true)); err != nil {
-			lib.FatalOnError(err, "Proxy Serve error")
-		}
-	}()
 	go p.Run()
-	return
+	return p.listener.Start(p, config.ProxyAddr, gnet.WithMulticore(true))
 }
 
 func (p *ServiceProxy) OnTraffic(c gnet.Conn) (action gnet.Action) {
@@ -269,6 +265,7 @@ func (p *ServiceProxy) OnClose(c gnet.Conn, _ error) gnet.Action {
 func (p *ServiceProxy) Stop() {
 	p.stopOnce.Do(func() {
 		p.ServerCommon.Stop()
+		lib.LogIfError(p.listener.Stop(), "ServiceProxy stop listener")
 		if p.Agent != nil && p.Agent.CloseChan != nil {
 			select {
 			case p.Agent.CloseChan <- true:

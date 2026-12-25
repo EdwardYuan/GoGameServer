@@ -81,6 +81,8 @@ func RegisterService(endpoint string, info ServerInfo) error {
 	if err != nil {
 		return err
 	}
-	_, err = cli.Put(context.Background(), ServiceKey(info.Name), value)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = cli.Put(ctx, ServiceKey(info.Name), value)
 	return err
 }

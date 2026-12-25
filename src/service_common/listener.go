@@ -1,0 +1,56 @@
+package service_common
+
+import (
+	"context"
+	"time"
+
+	gnet "github.com/panjf2000/gnet/v2"
+)
+
+// Listener 管理一个 gnet 监听器。Start 等到监听就绪或返回启动错误。
+type Listener struct {
+	engine gnet.Engine
+	done   <-chan error
+}
+
+type listenerEvents struct {
+	gnet.EventHandler
+	ready chan gnet.Engine
+}
+
+func (e listenerEvents) OnBoot(engine gnet.Engine) gnet.Action {
+	e.ready <- engine
+	return gnet.None
+}
+
+func (l *Listener) Start(events gnet.EventHandler, addr string, options ...gnet.Option) error {
+	ready := make(chan gnet.Engine, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- gnet.Run(listenerEvents{EventHandler: events, ready: ready}, addr, options...)
+	}()
+	select {
+	case l.engine = <-ready:
+		l.done = done
+		return nil
+	case err := <-done:
+		return err
+	}
+}
+
+func (l *Listener) Stop() error {
+	if l.done == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := l.engine.Stop(ctx); err != nil {
+		return err
+	}
+	select {
+	case err := <-l.done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}

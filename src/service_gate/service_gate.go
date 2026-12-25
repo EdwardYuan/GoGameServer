@@ -1,6 +1,7 @@
 package service_gate
 
 import (
+	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -14,7 +15,6 @@ import (
 	"GoGameServer/src/pb"
 	"GoGameServer/src/protocol"
 	"GoGameServer/src/service_common"
-	"go.uber.org/zap"
 
 	gnet "github.com/panjf2000/gnet/v2"
 )
@@ -31,6 +31,7 @@ type ServiceGate struct {
 	sessionsMu  sync.RWMutex
 	sessions    map[uint64]gnet.Conn
 	stopOnce    sync.Once
+	listener    service_common.Listener
 	*gnet.BuiltinEventEngine
 }
 
@@ -53,11 +54,12 @@ func (s *ServiceGate) Start() (err error) {
 		return err
 	}
 	if err = s.connectToProxy(); err != nil {
-		return err
+		return fmt.Errorf("连接 Proxy: %w", err)
 	}
 	defer func() {
 		if err != nil {
 			_ = s.proxyConn.Close()
+			s.proxyConn = nil
 		}
 	}()
 	if err = s.registerService(); err != nil {
@@ -65,24 +67,21 @@ func (s *ServiceGate) Start() (err error) {
 	}
 	// 主动连接 Proxy 后发送握手，Proxy 才能把该连接绑定到 gate 名称。
 	if err = s.syncProxyConnection(); err != nil {
-		return err
+		return fmt.Errorf("连接 Proxy 后发送握手: %w", err)
 	}
 
+	addr := "tcp://" + net.JoinHostPort(config.GameGateAddr, config.GameGatePort)
+	if err = s.listener.Start(s, addr, gnet.WithMulticore(true),
+		gnet.WithSocketRecvBuffer(lib.MaxReceiveBufCap), gnet.WithLogger(lib.SugarLogger)); err != nil {
+		return err
+	}
 	go s.Run()
 	go s.readProxy()
-	go func() {
-		addr := "tcp://" + net.JoinHostPort(config.GameGateAddr, config.GameGatePort)
-		err := gnet.Run(s, addr, gnet.WithMulticore(true),
-			gnet.WithSocketRecvBuffer(lib.MaxReceiveBufCap),
-			gnet.WithLogger(lib.SugarLogger))
-		lib.FatalOnError(err, "fatal: start gnet error")
-		lib.Log(zap.InfoLevel, "gnet stopped", err)
-	}()
 	return
 }
 
 func (s *ServiceGate) connectToProxy() error {
-	conn, err := net.Dial("tcp", config.ProxyAddr)
+	conn, err := net.DialTimeout("tcp", config.ProxyAddr, 5*time.Second)
 	if err != nil {
 		return err
 	}
@@ -182,6 +181,7 @@ func (s *ServiceGate) OnTraffic(c gnet.Conn) gnet.Action {
 func (s *ServiceGate) Stop() {
 	s.stopOnce.Do(func() {
 		s.ServerCommon.Stop()
+		lib.LogIfError(s.listener.Stop(), "ServiceGate stop listener")
 		if s.proxyConn != nil {
 			if err := s.proxyConn.Close(); err != nil {
 				lib.LogIfError(err, "ServiceGate close proxy connection error")
