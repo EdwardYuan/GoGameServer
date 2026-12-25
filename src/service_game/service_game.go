@@ -1,7 +1,6 @@
 package service_game
 
 import (
-	"strconv"
 	"sync"
 
 	"GoGameServer/src/codec"
@@ -23,7 +22,8 @@ type GameServer struct {
 	clientsMu    sync.RWMutex
 	AgentManager *game.AgentManager
 
-	stopOnce sync.Once
+	stopOnce     sync.Once
+	registration *service_common.Registration
 }
 
 type proxyRequest struct {
@@ -58,31 +58,28 @@ func (gs *GameServer) Start() (err error) {
 		return err
 	}
 	lib.SugarLogger.Info("Service ", gs.Name, " Start...")
+	defer func() {
+		if err != nil {
+			gs.Stop()
+		}
+	}()
 	// Game 通过 Proxy 收发消息，不直连 Gate 或 DB。
 	if err = gs.proxy.Start(config.ProxyAddr); err != nil {
 		return err
 	}
-	// 与 Proxy 握手成功后，再向 etcd 注册。
-	if err = gs.registerService(); err != nil {
-		gs.proxy.Stop()
+	// 与 Proxy 握手成功后再注册；Game 不监听，不公布拨号端口。
+	info := service_common.NewServerInfo(int32(gs.Id), gs.Name, "game", config.GameServerAddr, 0)
+	if gs.registration, err = service_common.RegisterService(config.EtcdUrl, info); err != nil {
 		return err
 	}
 	go gs.Run()
 	return
 }
 
-func (gs *GameServer) registerService() error {
-	port, err := strconv.Atoi(config.GameServerPort)
-	if err != nil {
-		return err
-	}
-	info := service_common.NewServerInfo(int32(gs.Id), gs.Name, "game", lib.GetLocalIP(lib.IPv4), int32(port))
-	return service_common.RegisterService(config.EtcdUrl, info)
-}
-
 func (gs *GameServer) Stop() {
 	gs.stopOnce.Do(func() {
 		gs.ServerCommon.Stop()
+		gs.registration.Stop()
 		gs.proxy.Stop()
 		lib.SugarLogger.Info("Service ", gs.Name, " Stopped.")
 	})

@@ -3,7 +3,6 @@ package service_gate
 import (
 	"errors"
 	"net"
-	"strconv"
 	"sync"
 	"sync/atomic"
 
@@ -22,12 +21,13 @@ const demoGame = "game_1"
 
 type ServiceGate struct {
 	*service_common.ServerCommon
-	proxy       *service_common.ProxyLink
-	nextSession atomic.Uint64
-	sessionsMu  sync.RWMutex
-	sessions    map[uint64]gnet.Conn
-	stopOnce    sync.Once
-	listener    service_common.Listener
+	proxy        *service_common.ProxyLink
+	nextSession  atomic.Uint64
+	sessionsMu   sync.RWMutex
+	sessions     map[uint64]gnet.Conn
+	stopOnce     sync.Once
+	listener     service_common.Listener
+	registration *service_common.Registration
 	*gnet.BuiltinEventEngine
 }
 
@@ -51,34 +51,29 @@ func (s *ServiceGate) Start() (err error) {
 	if err = s.ServerCommon.Start(); err != nil {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			s.Stop()
+		}
+	}()
+	bind := net.JoinHostPort(config.GameGateAddr, config.GameGatePort)
+	host, port, err := service_common.AdvertisedTCPAddress(bind)
+	if err != nil {
+		return err
+	}
 	if err = s.proxy.Start(config.ProxyAddr); err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			s.proxy.Stop()
-		}
-	}()
-	if err = s.registerService(); err != nil {
+	if err = s.listener.Start(s, "tcp://"+bind, gnet.WithMulticore(true),
+		gnet.WithSocketRecvBuffer(lib.MaxReceiveBufCap), gnet.WithLogger(lib.SugarLogger)); err != nil {
 		return err
 	}
-	addr := "tcp://" + net.JoinHostPort(config.GameGateAddr, config.GameGatePort)
-	if err = s.listener.Start(s, addr, gnet.WithMulticore(true),
-		gnet.WithSocketRecvBuffer(lib.MaxReceiveBufCap), gnet.WithLogger(lib.SugarLogger)); err != nil {
+	info := service_common.NewServerInfo(int32(s.Id), s.Name, "gate", host, port)
+	if s.registration, err = service_common.RegisterService(config.EtcdUrl, info); err != nil {
 		return err
 	}
 	go s.Run()
 	return
-}
-
-// registerService 将 Gate 的对外地址写入 etcd。
-func (s *ServiceGate) registerService() error {
-	port, err := strconv.Atoi(config.GameGatePort)
-	if err != nil {
-		return err
-	}
-	info := service_common.NewServerInfo(int32(s.Id), s.Name, "gate", lib.GetLocalIP(lib.IPv4), int32(port))
-	return service_common.RegisterService(config.EtcdUrl, info)
 }
 
 func (s *ServiceGate) OnOpen(c gnet.Conn) ([]byte, gnet.Action) {
@@ -145,6 +140,7 @@ func (s *ServiceGate) forwardTraffic(c gnet.Conn, send func([]byte) error) gnet.
 func (s *ServiceGate) Stop() {
 	s.stopOnce.Do(func() {
 		s.ServerCommon.Stop()
+		s.registration.Stop()
 		s.proxy.Stop()
 		lib.LogIfError(s.listener.Stop(), "ServiceGate stop listener")
 	})

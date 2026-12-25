@@ -1,19 +1,19 @@
 package service_common
 
 import (
-	"context"
 	"encoding/json"
+	"fmt"
+	"net"
+	"net/netip"
+	"strconv"
 	"strings"
-	"time"
-
-	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
 // ServiceKeyPrefix 是 etcd 中服务发现 key 的统一前缀。
 const ServiceKeyPrefix = "services/"
 
 // ServerInfo 是写入 etcd 的服务注册信息。
-// Type 用来区分 game/gate/proxy，Proxy 转发时依赖该字段判断目标连接类型。
+// IP 和 Port 是公布的地址，不代表已建立的连接。Port 为 0 表示无监听端口。
 type ServerInfo struct {
 	Id   int32  `json:"id"`
 	Name string `json:"name"`
@@ -66,23 +66,14 @@ func NormalizeEtcdEndpoint(endpoint string) string {
 	return endpoint
 }
 
-// RegisterService 使用统一格式把服务注册到 etcd。
-// 当前第一阶段只由 proxy/gate/game 调用，dbserver/login 暂不注册。
-func RegisterService(endpoint string, info ServerInfo) error {
-	cli, err := clientv3.New(clientv3.Config{
-		Endpoints:   []string{NormalizeEtcdEndpoint(endpoint)},
-		DialTimeout: 5 * time.Second,
-	})
-	if err != nil {
-		return err
+// AdvertisedTCPAddress 从实际拨号地址提取注册字段，不公布通配地址或临时端口。
+func AdvertisedTCPAddress(addr string) (string, int32, error) {
+	host, rawPort, err := net.SplitHostPort(addr)
+	port, portErr := strconv.ParseUint(rawPort, 10, 16)
+	ip, ipErr := netip.ParseAddr(host)
+	if err != nil || portErr != nil || port == 0 || host == "" || host == "*" ||
+		(ipErr == nil && ip.Unmap().IsUnspecified()) {
+		return "", 0, fmt.Errorf("无法公布 TCP 地址 %q：需要具体主机和非零端口", addr)
 	}
-	defer cli.Close()
-	value, err := MarshalServerInfo(&info)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, err = cli.Put(ctx, ServiceKey(info.Name), value)
-	return err
+	return host, int32(port), nil
 }

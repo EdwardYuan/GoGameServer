@@ -125,8 +125,8 @@ func loopbackAddresses(t *testing.T, count int) []string {
 }
 
 type cliEnvironment struct {
-	dir, bin, config, proxyAddr, gateAddr string
-	store                                 *process
+	dir, bin, config, proxyAddr, gateAddr, etcdURL string
+	store                                          *process
 }
 
 func (e *cliEnvironment) startService(t *testing.T, role, label string) *process {
@@ -181,7 +181,7 @@ port = "0"
 		"--listen-peer-urls", peerURL, "--initial-advertise-peer-urls", peerURL,
 		"--initial-cluster", "default="+peerURL)
 	store.waitLog(t, "ready to serve client requests")
-	return &cliEnvironment{dir: dir, bin: bin, config: config, proxyAddr: proxyAddr, gateAddr: gateAddr, store: store}
+	return &cliEnvironment{dir: dir, bin: bin, config: config, proxyAddr: proxyAddr, gateAddr: gateAddr, etcdURL: clientURL, store: store}
 }
 
 func TestM1CLI(t *testing.T) {
