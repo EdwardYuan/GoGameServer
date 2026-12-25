@@ -23,6 +23,8 @@ func TestM3CLI(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cli.Close() })
 
+	t.Run("discovery", func(t *testing.T) { testM3Discovery(t, cli) })
+
 	proxyKey := service_common.ServiceKey("proxy_1")
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	_, err = cli.Put(ctx, proxyKey, "legacy")
