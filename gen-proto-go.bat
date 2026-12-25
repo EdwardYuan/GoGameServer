@@ -1,1 +1,0 @@
-protoc -I=./proto --go_out=./src/ ./proto/*.proto 
