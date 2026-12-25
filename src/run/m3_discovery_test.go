@@ -90,7 +90,7 @@ func testM3Discovery(t *testing.T, cli *clientv3.Client) {
 			if initial.Current || len(initial.Services) != 1 || initial.Services[oldName].Port != 8890 {
 				t.Fatalf("initial snapshot: %+v", initial)
 			}
-			// Changes occur after the snapshot Get and before Watch starts.
+			// 变更发生在快照 Get 之后、Watch 开始之前。
 			txn, err := cli.Txn(ctx).Then(clientv3.OpDelete(oldKey), put(newName, 8891, lease)).Commit()
 			if err != nil {
 				t.Fatal(err)
@@ -119,7 +119,7 @@ func testM3Discovery(t *testing.T, cli *clientv3.Client) {
 				t.Fatalf("watch progress did not confirm catch-up: %+v", live)
 			}
 
-			// An invalid replacement removes an address; a valid new owner can republish it.
+			// 无效的替换会移除该地址；有效的新所有者可以重新发布该地址。
 			if _, err := cli.Put(ctx, newKey, `{"name":"wrong"}`, clientv3.WithLease(replacement)); err != nil {
 				t.Fatal(err)
 			}

@@ -55,8 +55,8 @@ func TestM3CLI(t *testing.T) {
 	gate.waitLog(t, "service gate_1 started")
 	game := env.startService(t, "game", "game")
 	game.waitLog(t, "service game_1 started")
-	// The restarted store must outlive this check: the registration checks below
-	// use it too. startStore registers process cleanup on this test.
+	// 重启后的存储必须存活到本次检查之后：下面的注册检查也会用到它。
+	// startStore 在该测试上注册进程清理。
 	testM3EtcdOutage(t, env, cli, proxy)
 	leases := make(map[string]clientv3.LeaseID)
 	for _, role := range []string{"proxy", "gate", "game"} {

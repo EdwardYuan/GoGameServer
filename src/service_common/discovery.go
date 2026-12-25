@@ -22,17 +22,17 @@ const (
 	discoveryRetryMax = 2 * time.Second
 )
 
-// DiscoverySnapshot is a caller-owned copy of the observed registry.
-// Current means watch progress has confirmed catch-up, not that a service is connected.
+// DiscoverySnapshot 是调用方持有的已观测注册表副本。
+// Current 表示 watch 进度已确认追平，并不表示某个服务已建立连接。
 type DiscoverySnapshot struct {
 	Services map[string]ServerInfo
 	Revision int64
 	Current  bool
 }
 
-// WatchServices publishes the initial snapshot, whole watch batches and freshness
-// transitions until ctx is canceled. publish is synchronous and must return promptly.
-// The caller retains ownership of cli and must keep it open until this call returns.
+// WatchServices 发布初始快照、完整 watch 批次以及新鲜度变化，
+// 直到 ctx 被取消。publish 是同步调用，必须尽快返回。
+// 调用方保留 cli 的所有权，并必须在其返回前保持 cli 打开。
 func WatchServices(ctx context.Context, cli *clientv3.Client, publish func(DiscoverySnapshot)) {
 	watchServices(ctx, cli.KV, func() clientv3.Watcher { return clientv3.NewWatcher(cli) }, publish)
 }
@@ -70,8 +70,8 @@ func watchServices(ctx context.Context, kv clientv3.KV, newWatcher func() client
 			resnapshot = false
 		}
 
-		// Isolate each attempt's stream: progress broadcasts are suppressed while
-		// any watch on the stream is unsynced, including a recently compacted watch.
+		// 隔离每次尝试的流：只要该流上还有任意 watch 未同步
+		// （包括最近被压缩的 watch），就抑制进度广播。
 		watcher := newWatcher()
 		err := watchDiscovery(ctx, watcher, &state, emit)
 		_ = watcher.Close()
@@ -107,9 +107,9 @@ func watchDiscovery(ctx context.Context, watcher clientv3.Watcher, state *Discov
 	stream, cancel := context.WithCancel(clientv3.WithRequireLeader(ctx))
 	defer cancel()
 	openDeadline := time.AfterFunc(discoveryTimeout, cancel)
-	// etcd can suppress progress until the store reaches the requested start
-	// revision. Include the applied boundary on the wire and discard its events
-	// so an otherwise idle store can confirm catch-up without an extra write.
+	// etcd 可能会抑制进度通知，直到存储达到请求的起始 revision。
+	// 将已应用的边界包含在请求中并丢弃其对应事件，
+	// 这样即使存储空闲，也能无需额外写入就确认已追平。
 	replies := watcher.Watch(stream, ServiceKeyPrefix, clientv3.WithPrefix(), clientv3.WithRev(state.Revision))
 	if !openDeadline.Stop() {
 		return errors.New("opening watch timed out")
@@ -123,10 +123,10 @@ func watchDiscovery(ctx context.Context, watcher clientv3.Watcher, state *Discov
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-silence.C:
-			// The etcd client may reconnect internally without closing replies.
+			// etcd 客户端可能会在内部重连而不关闭 replies。
 			return errors.New("watch progress timed out")
 		case <-progress.C:
-			// Use the same stream metadata, but bound how long sending the request can block.
+			// 使用相同的流元数据，但限制发送请求可能阻塞的时长。
 			request, finish := context.WithTimeout(stream, discoveryProgress)
 			err := watcher.RequestProgress(request)
 			finish()
@@ -154,7 +154,7 @@ func watchDiscovery(ctx context.Context, watcher clientv3.Watcher, state *Discov
 					continue
 				}
 				applyDiscoveryRecord(state.Services, event.Kv, event.Type == mvccpb.DELETE)
-				// A historical batch's header can be ahead of its last event.
+				// 历史批次的 header 可能领先于其最后一个事件。
 				state.Revision = max(state.Revision, event.Kv.ModRevision)
 			}
 			if state.Revision > applied {
@@ -173,7 +173,7 @@ func applyDiscoveryRecord(services map[string]ServerInfo, kv *mvccpb.KeyValue, r
 	}
 	info, err := decodeDiscoveryRecord(kv, name, scoped)
 	if err != nil {
-		// A bad replacement invalidates the previously accepted record too.
+		// 无效的替换也会让之前已接受的记录失效。
 		delete(services, name)
 		slog.Warn("invalid etcd service record", "key", key, "error", err)
 		return
@@ -195,7 +195,7 @@ func decodeDiscoveryRecord(kv *mvccpb.KeyValue, name string, scoped bool) (*Serv
 	switch info.Type {
 	case "game":
 		if info.Port == 0 {
-			return info, nil // Registered, but not a dial target.
+			return info, nil // 已注册，但不是拨号目标。
 		}
 		return nil, errors.New("game must not advertise a listening port")
 	case "proxy", "gate":

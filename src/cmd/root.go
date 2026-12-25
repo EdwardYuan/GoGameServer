@@ -31,7 +31,7 @@ import (
 var cfgFile string
 var cpuprofile string
 
-// rootCmd represents the base command when called without any subcommands
+// rootCmd 表示在没有子命令时被调用的基础命令
 var rootCmd = &cobra.Command{
 	Use:   "run",
 	Short: "A brief description of your application",
@@ -41,8 +41,8 @@ examples and usage of using your application. For example:
 Cobra is a CLI library for Go that empowers applications.
 This application is a tool to generate the needed files
 to quickly create a Cobra application.`,
-	// Uncomment the following line if your bare application
-	// has an action associated with it:
+	// 如果应用有关联的 action，
+	// 请取消下面这行的注释：
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if cpuprofile != "" {
 			f, err := os.Create(cpuprofile)
@@ -56,16 +56,16 @@ to quickly create a Cobra application.`,
 	},
 }
 
-// Execute adds all child commands to the root command and sets flags appropriately.
-// This is called by main.main(). It only needs to happen once to the rootCmd.
+// Execute 将所有子命令添加到 rootCmd 并正确设置标志。
+// 该函数由 main.main() 调用，且只需对 rootCmd 执行一次。
 func Execute() {
 	cobra.CheckErr(rootCmd.Execute())
 }
 
 func init() {
-	// Here you will define your flags and configuration settings.
-	// Cobra supports persistent flags, which, if defined here,
-	// will be global for your application.
+	// 在这里定义标志和配置设置。
+	// Cobra 支持持久标志，如果在此处定义，
+	// 它们将对整个应用全局有效。
 
 	//rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.run.yaml)")
 	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "config/config.toml", "config file (default is $HOME/config.toml)")
@@ -73,29 +73,28 @@ func init() {
 	cobra.OnInitialize(initConfig)
 	rootCmd.PersistentFlags().StringVar(&cpuprofile, "cpuprofile", "gogameserver.prof", "--cpuprofile=string")
 	viper.BindPFlag("cpuprofile", rootCmd.PersistentFlags().Lookup("cpuprofile"))
-	// Cobra also supports local flags, which will only run
-	// when this action is called directly.
+	// Cobra 还支持仅在直接调用该命令时才运行的本地标志。
 	rootCmd.Flags().BoolP("toggle", "t", false, "Help message for toggle")
 }
 
-// initConfig reads in config file and ENV variables if set.
+// initConfig 读取配置文件，并在设置时读取环境变量。
 func initConfig() {
 	if cfgFile != "" {
-		// Use config file from the flag.
+		// 使用标志指定的配置文件。
 		viper.SetConfigFile(cfgFile)
 	} else {
-		// Find home directory.
+		// 查找用户主目录。
 		home, err := homedir.Dir()
 		cobra.CheckErr(err)
 
-		// Search config in home directory with name ".run" (without extension).
+		// 在主目录中搜索名为 ".run" 的配置（不带扩展名）。
 		viper.AddConfigPath(home)
 		viper.SetConfigName(".run")
 	}
 
-	viper.AutomaticEnv() // read in environment variables that match
+	viper.AutomaticEnv() // 读取匹配的环境变量
 
-	// If a config file is found, read it in.
+	// 如果找到配置文件，则读取它。
 	if err := viper.ReadInConfig(); err == nil {
 		fmt.Fprintln(os.Stderr, "Using config file:", viper.ConfigFileUsed())
 	}

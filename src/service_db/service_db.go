@@ -71,7 +71,7 @@ func (s *ServiceDB) Run() {
 
 			return
 		default:
-			// No message received, continue running
+			// 未收到消息，继续运行
 			lib.SugarLogger.Info("no message received")
 			lib.SysLoggerFatal(nil, "no message received")
 			return

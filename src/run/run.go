@@ -33,7 +33,7 @@ func StartServer(ctx context.Context, args []string) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	serviceName := fmt.Sprintf(serviceType+"_%d", serviceIdx)
-	// Init Global Variables
+	// 初始化全局变量
 	var Svr service_common.Service
 	// 初始化全局变量
 	global.Init(serviceName)

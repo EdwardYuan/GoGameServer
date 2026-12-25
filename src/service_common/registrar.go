@@ -18,19 +18,19 @@ const (
 	registrationRetryMax = 2 * time.Second
 )
 
-// Registration owns one service key and its etcd client.
-// Stop must be called when the service stops; it is safe to call on nil.
+// Registration 拥有一个服务 key 及其 etcd 客户端。
+// 服务停止时必须调用 Stop；对 nil 调用是安全的。
 type Registration struct {
 	client *clientv3.Client
 	key    string
 	value  string
 	cancel context.CancelFunc
 	done   chan struct{}
-	// Owned by the startup path, then exclusively by run.
+	// 由启动路径拥有，之后仅由 run 独占使用。
 	lease clientv3.LeaseID
 }
 
-// RegisterService waits for an exclusive registration and its first lease confirmation.
+// RegisterService 等待独占注册完成及其首次 lease 确认。
 func RegisterService(endpoint string, info ServerInfo) (*Registration, error) {
 	value, err := MarshalServerInfo(&info)
 	if err != nil {
@@ -107,7 +107,7 @@ func (r *Registration) connect(request, lifetime context.Context) (<-chan *clien
 
 func (r *Registration) claim(ctx context.Context) error {
 	if r.lease != 0 {
-		// A timed-out Put may have committed. Reuse only the lease actually on our key.
+		// 超时的 Put 可能已经提交。只复用确实属于本 key 的 lease。
 		resp, err := r.client.Get(ctx, r.key)
 		if err != nil {
 			return err

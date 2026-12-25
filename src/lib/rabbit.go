@@ -4,7 +4,7 @@ import (
 	"github.com/streadway/amqp"
 )
 
-// RabbitClient hold the connection, exchanges and queues of RabbitMQ
+// RabbitClient 保存 RabbitMQ 的连接、交换机和队列
 type RabbitClient struct {
 	Conn      *amqp.Connection
 	Channel   *amqp.Channel
@@ -16,10 +16,10 @@ func NewRabbitClient() *RabbitClient {
 	return &RabbitClient{}
 }
 
-// Start makes a connection of RabbitMQ and a channel, then declare an exchange
-// and a queue it receives four arguments: url represents RabbitMQ host, xName
-// represents the exchange name, qName means the queue name and the xType defines
-// the type of exchange.
+// Start 建立 RabbitMQ 连接和通道，然后声明一个交换机和
+// 一个队列。它接收四个参数：url 表示 RabbitMQ 主机，xName
+// 表示交换机名称，qName 表示队列名称，xType 定义
+// 交换机类型。
 func (r *RabbitClient) Start(url string, xName string, qName string, xType string) error {
 	var err error
 	r.Conn, err = amqp.Dial(url)
@@ -63,7 +63,7 @@ func (r *RabbitClient) Stop() {
 	}
 }
 
-// NewExchange declare a new exchange and add to map
+// NewExchange 声明一个新交换机并添加到 map 中
 func (r *RabbitClient) NewExchange(xName string, kind string, durable bool,
 	autoDel bool, internal bool, noWait bool, args amqp.Table) error {
 	err := r.Channel.ExchangeDeclare(
@@ -82,7 +82,7 @@ func (r *RabbitClient) NewExchange(xName string, kind string, durable bool,
 	return err
 }
 
-// NewQueue Declares a new queue and add to map
+// NewQueue 声明一个新队列并添加到 map 中
 func (r *RabbitClient) NewQueue(qName string, durable bool, autoDel bool,
 	exclusive bool, noWait bool, args amqp.Table) error {
 	q, err := r.Channel.QueueDeclare(
@@ -100,7 +100,7 @@ func (r *RabbitClient) NewQueue(qName string, durable bool, autoDel bool,
 	return err
 }
 
-// ExchangeBind wrap amqp.ExchangeBind method
+// ExchangeBind 封装 amqp.ExchangeBind 方法
 func (r *RabbitClient) ExchangeBind(dest string, src string, routingKey string,
 	noWait bool, args amqp.Table) error {
 	return r.Channel.ExchangeBind(
@@ -112,7 +112,7 @@ func (r *RabbitClient) ExchangeBind(dest string, src string, routingKey string,
 	)
 }
 
-// DefaultBind Set the default bind of rabbit client
+// DefaultBind 设置 rabbit 客户端的默认绑定
 func (r *RabbitClient) DefaultBind(dest string, src string, key string) error {
 	return r.Channel.ExchangeBind(
 		dest,
@@ -123,7 +123,7 @@ func (r *RabbitClient) DefaultBind(dest string, src string, key string) error {
 	)
 }
 
-// QueueBind wrap amqp.QueueBind method
+// QueueBind 封装 amqp.QueueBind 方法
 func (r *RabbitClient) QueueBind(name string, bindingKey string, xName string,
 	noWait bool, args amqp.Table) error {
 	return r.Channel.QueueBind(
