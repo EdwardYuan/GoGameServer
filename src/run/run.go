@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 
+	"GoGameServer/src/game/demo"
 	"GoGameServer/src/global"
 	"GoGameServer/src/lib"
 	"GoGameServer/src/service_common"
@@ -47,7 +48,11 @@ func StartServer(ctx context.Context, args []string) error {
 	// 根据服务类型创建对应的服务实例
 	switch serviceType {
 	case "game":
-		Svr = service_game.NewGameServer(serviceName, serviceIdx)
+		server := service_game.NewGameServer(serviceName, serviceIdx)
+		if err := demo.Register(server); err != nil {
+			return fmt.Errorf("注册 %s 的示例业务: %w", serviceName, err)
+		}
+		Svr = server
 	case "login":
 		Svr = service_login.NewLoginGate(serviceName, serviceIdx)
 	case "dbserver":

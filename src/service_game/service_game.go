@@ -1,12 +1,12 @@
 package service_game
 
 import (
+	"fmt"
 	"sync"
 
 	"GoGameServer/src/codec"
 	"GoGameServer/src/config"
 	"GoGameServer/src/game"
-	gamepb "GoGameServer/src/game/pb"
 	"GoGameServer/src/lib"
 	"GoGameServer/src/pb"
 	"GoGameServer/src/protocol"
@@ -16,11 +16,12 @@ import (
 
 type GameServer struct {
 	*service_common.ServerCommon
-	proxy        *service_common.ProxyLink
-	recvChan     chan proxyRequest
-	clients      map[uint64]*Client // 将 Gate 会话 ID 映射到玩家。
-	clientsMu    sync.RWMutex
-	AgentManager *game.AgentManager
+	proxy          *service_common.ProxyLink
+	recvChan       chan proxyRequest
+	clients        map[uint64]*Client // 将 Gate 会话 ID 映射到玩家。
+	clientsMu      sync.RWMutex
+	AgentManager   *game.AgentManager
+	clientHandlers clientHandlers
 
 	stopOnce     sync.Once
 	registration *service_common.Registration
@@ -98,7 +99,7 @@ func (gs *GameServer) Run() {
 	}
 }
 
-// onMessageReceived 分别处理无状态客户端回显和旧的玩家会话命令。
+// onMessageReceived 分别处理客户端业务和旧的玩家会话命令。
 func (gs *GameServer) onMessageReceived(msg *pb.ProtoInternal, send func([]byte) error) {
 	protoMessage := &pb.ProtoInternal{}
 	switch msg.Cmd {
@@ -153,19 +154,39 @@ func (gs *GameServer) onMessageReceived(msg *pb.ProtoInternal, send func([]byte)
 }
 
 func (gs *GameServer) replyToClient(request *pb.ProtoInternal, send func([]byte) error) error {
+	if request.Src == "" {
+		return fmt.Errorf("client request has no source Gate")
+	}
 	message, err := protocol.Decode(request.Data)
 	if err != nil {
 		return err
 	}
-	if message.MsgID != gamepb.MsgIDPerson || request.Src == "" {
+	handler := gs.clientHandlers.lookup(message.MsgID)
+	if handler == nil {
+		return fmt.Errorf("no client handler for message id %d", message.MsgID)
+	}
+	response, err := handler(message.Body)
+	if err != nil {
+		return fmt.Errorf("client handler %d: %w", message.MsgID, err)
+	}
+	if response == nil {
 		return nil
 	}
-	// 校验通过后原样回显，保留序号和消息体；会话由 Gate 管理。
+	if !response.ProtoReflect().IsValid() {
+		return fmt.Errorf("client handler %d returned an invalid response", message.MsgID)
+	}
+	data, err := protocol.NewMessageProto(message.Seq, response).Encode()
+	if err != nil {
+		return err
+	}
+	if len(data) > protocol.MaxTCPMessageSize {
+		return fmt.Errorf("client handler %d response exceeds client frame limit", message.MsgID)
+	}
 	packet, err := codec.EncodeMessage(&pb.ProtoInternal{
 		Cmd:       pb.InternalGameToProxy,
 		Dst:       request.Src,
 		SessionId: request.SessionId,
-		Data:      request.Data,
+		Data:      data,
 	})
 	if err != nil {
 		return err
