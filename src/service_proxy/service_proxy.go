@@ -8,10 +8,8 @@ import (
 	"GoGameServer/src/service_common"
 	"context"
 	"errors"
-	"github.com/panjf2000/ants/v2"
 	gnet "github.com/panjf2000/gnet/v2"
 	client "go.etcd.io/etcd/client/v3"
-	"net"
 	"strings"
 	"sync"
 	"time"
@@ -22,16 +20,20 @@ type ServiceProxy struct {
 	ProcessId int        // 进程ID ， 单机调试时用来标志每一个服务
 	info      ServerInfo // 服务端信息
 	*service_common.ServerCommon
-	Servers  map[string]*ServerInfo
-	Agent    *EtcdAgent
-	workPool *ants.Pool
+	Servers map[string]*ServerInfo
+	Agent   *EtcdAgent
 	gnet.EventHandler
 	// ServiceConnections 保存已经通过 InternalProxySync 握手的服务连接。
 	// key 使用 serviceName，例如 game_1、gate_1。
 	ServiceConnections map[string]gnet.Conn
-	MsgChan            chan *pb.ProtoInternal // 内部消息队列；指针传递避免锁值拷贝
+	forward            chan routedMessage
 	mu                 sync.RWMutex
 	stopOnce           sync.Once
+}
+
+type routedMessage struct {
+	conn gnet.Conn
+	msg  *pb.ProtoInternal
 }
 
 type EtcdAgent struct {
@@ -70,56 +72,15 @@ func (c *EtcdAgent) Start(endpoint string) error {
 }
 
 func NewServiceProxy(_name string, id int) *ServiceProxy {
-	pool, err := ants.NewPool(ants.DefaultAntsPoolSize)
-	lib.FatalOnError(err, "Create Proxy Service error")
 	return &ServiceProxy{
 		ProcessId:          0, // 自己的ProcessId为0
 		info:               NewServerInfo(int32(id), lib.GetLocalIP(lib.IPv4), _name, "proxy", 0),
 		ServerCommon:       service_common.NewServerCommon(_name, id),
 		Servers:            make(map[string]*ServerInfo, 1),
 		Agent:              NewEtcdAgent(),
-		workPool:           pool,
-		MsgChan:            make(chan *pb.ProtoInternal, lib.MaxMessageCount),
+		forward:            make(chan routedMessage, lib.MaxMessageCount),
 		ServiceConnections: make(map[string]gnet.Conn, lib.MaxGameServerCount),
 	}
-}
-
-func (s *ServiceProxy) OnOpened(c gnet.Conn) (out []byte, action gnet.Action) {
-	return
-}
-
-func (s *ServiceProxy) SendToGame(name string, sessionId uint64, data []byte) {
-	s.SendToService(name, pb.InternalProxyToGame, sessionId, data)
-}
-
-func (s *ServiceProxy) SendToGate(name string, sessionId uint64, data []byte) {
-	s.SendToService(name, pb.InternalProxyToGate, sessionId, data)
-}
-
-func (s *ServiceProxy) SendToService(name string, cmd int32, sessionId uint64, data []byte) {
-	// 转发必须依赖握手后的连接表，避免用 RemoteAddr 猜测服务身份。
-	s.mu.RLock()
-	conn, ok := s.ServiceConnections[name]
-	s.mu.RUnlock()
-	if ok {
-		msg := &pb.ProtoInternal{
-			Cmd:       cmd,
-			Dst:       name,
-			SessionId: sessionId,
-			Data:      data,
-		}
-		packet, err := codec.EncodeMessage(msg)
-		if err != nil {
-			lib.LogErrorAndReturn(err, "ServiceProxy encode message error")
-			return
-		}
-		if err := conn.AsyncWrite(packet, nil); err != nil {
-			// 异步写会不会有问题，如果客户端发来的消息依赖顺序
-			lib.LogErrorAndReturn(err, "ServiceProxy SendToService Error")
-		}
-		return
-	}
-	lib.SugarLogger.Warnf("ServiceProxy connection not found: %s", name)
 }
 
 func (c *EtcdAgent) GetServerInfo(name string) *ServerInfo {
@@ -215,7 +176,7 @@ func (p *ServiceProxy) Start() (err error) {
 	// Proxy 自己也注册到 etcd，方便其他服务发现代理入口。
 	p.AddrServer(&p.info)
 	go func() {
-		if err = gnet.Run(p, config.ProxyAddr, gnet.WithMulticore(true)); err != nil {
+		if err := gnet.Run(p, config.ProxyAddr, gnet.WithMulticore(true)); err != nil {
 			lib.FatalOnError(err, "Proxy Serve error")
 		}
 	}()
@@ -234,60 +195,75 @@ func (p *ServiceProxy) OnTraffic(c gnet.Conn) (action gnet.Action) {
 			lib.LogErrorAndReturn(err, "ServiceProxy decode frame error")
 			return gnet.Close
 		}
-		p.handleFrame(frame.Body, c)
+		if action := p.handleFrame(frame.Body, c); action != gnet.None {
+			return action
+		}
 	}
 }
 
-func (p *ServiceProxy) React(frame []byte, c gnet.Conn) (out []byte, action gnet.Action) {
-	p.handleFrame(frame, c)
-	return
+func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
+	msg := &pb.ProtoInternal{}
+	if err := codec.Unmarshal(frame, msg); err != nil {
+		lib.LogIfError(err, "ServiceProxy unmarshal message error")
+		return gnet.Close
+	}
+	name, _ := c.Context().(string)
+	if msg.Cmd == pb.InternalProxySync {
+		role := serviceTypeFromName(msg.Dst)
+		if name != "" || (role != "gate" && role != "game") {
+			return gnet.Close
+		}
+		// 同连接按收帧顺序完成握手，再处理业务帧。
+		c.SetContext(msg.Dst)
+		p.mu.Lock()
+		p.ServiceConnections[msg.Dst] = c
+		p.mu.Unlock()
+		lib.SugarLogger.Infof("Proxy bound service %s", msg.Dst)
+		return gnet.None
+	}
+
+	var srcRole, dstRole string
+	switch msg.Cmd {
+	case pb.InternalGateToProxy:
+		srcRole, dstRole, msg.Cmd = "gate", "game", pb.InternalProxyToGame
+	case pb.InternalGameToProxy:
+		srcRole, dstRole, msg.Cmd = "game", "gate", pb.InternalProxyToGate
+	default:
+		return gnet.Close
+	}
+	if serviceTypeFromName(name) != srcRole || serviceTypeFromName(msg.Dst) != dstRole {
+		return gnet.Close
+	}
+	p.mu.RLock()
+	active := p.ServiceConnections[name] == c
+	dst := p.ServiceConnections[msg.Dst]
+	p.mu.RUnlock()
+	if !active {
+		return gnet.Close
+	}
+	if dst == nil {
+		lib.SugarLogger.Warnf("ServiceProxy target not connected: %s", msg.Dst)
+		return gnet.None
+	}
+	// 来源只取当前有效的连接绑定，不使用对端填写的 Src。
+	msg.Src = name
+	select {
+	case p.forward <- routedMessage{conn: dst, msg: msg}:
+		return gnet.None
+	default:
+		lib.SugarLogger.Warnf("ServiceProxy queue full; closing %s", name)
+		return gnet.Close
+	}
 }
 
-func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) {
-	go func() {
-		if err := p.workPool.Submit(func() {
-			message := &pb.ProtoInternal{}
-			if err := codec.Unmarshal(frame, message); err != nil {
-				lib.LogErrorAndReturn(err, "ServiceProxy unmarshal message error")
-				return
-			}
-			switch message.Cmd {
-			case pb.InternalProxySync:
-				// 服务连接到 Proxy 后先发送同步消息，Proxy 才能把连接绑定到服务名。
-				p.bindConnection(message.Dst, c)
-			case pb.InternalGateToProxy:
-				// Gate 发来的业务消息按 Dst 路由到目标 Game。
-				dst := message.Dst
-				p.mu.RLock()
-				service, ok := p.Servers[dst]
-				p.mu.RUnlock()
-				if ok && service.Type == "game" {
-					postMsg := &pb.ProtoInternal{
-						Cmd:       pb.InternalProxyToGame,
-						Dst:       dst,
-						SessionId: message.SessionId,
-						Data:      message.Data,
-					}
-					p.MsgChan <- postMsg
-				} else {
-					lib.SugarLogger.Warnf("ServiceProxy target service not found: %s", dst)
-				}
-			case pb.InternalProxyToGate:
-				// 发回 Gate 的消息按 Dst 路由到目标 Gate。
-				dst := message.Dst
-				p.mu.RLock()
-				service, ok := p.Servers[dst]
-				p.mu.RUnlock()
-				if ok && service.Type == "gate" {
-					p.MsgChan <- message
-				} else {
-					lib.SugarLogger.Warnf("ServiceProxy target gate not found: %s", dst)
-				}
-			}
-		}); err != nil {
-			lib.LogErrorAndReturn(err, "ServiceProxy submit message error")
-		}
-	}()
+func (p *ServiceProxy) OnClose(c gnet.Conn, _ error) gnet.Action {
+	name, _ := c.Context().(string)
+	p.mu.Lock()
+	if p.ServiceConnections[name] == c {
+		delete(p.ServiceConnections, name)
+	}
+	p.mu.Unlock()
+	return gnet.None
 }
 
 func (p *ServiceProxy) Stop() {
@@ -299,9 +275,6 @@ func (p *ServiceProxy) Stop() {
 			default:
 			}
 		}
-		if p.workPool != nil {
-			p.workPool.Release()
-		}
 	})
 }
 
@@ -309,15 +282,12 @@ func (p *ServiceProxy) Run() {
 	go p.Agent.run(&p.info)
 	for {
 		select {
-		case msg := <-p.MsgChan:
-			switch msg.Cmd {
-			case pb.InternalProxyToGame:
-				p.SendToGame(msg.Dst, msg.SessionId, msg.Data)
-			case pb.InternalProxyToGate:
-				p.SendToGate(msg.Dst, msg.SessionId, msg.Data)
-			default:
-				p.SendToService(msg.Dst, msg.Cmd, msg.SessionId, msg.Data)
+		case route := <-p.forward:
+			packet, err := codec.EncodeMessage(route.msg)
+			if err == nil {
+				err = route.conn.AsyncWrite(packet, nil)
 			}
+			lib.LogIfError(err, "ServiceProxy forward error")
 		case <-p.CloseChan:
 			p.Stop()
 			return
@@ -357,21 +327,6 @@ func (s *ServiceProxy) HeartBeat() {
 	lib.LogIfError(err, "Error update workerInfo")
 }
 
-func (p *ServiceProxy) bindConnection(name string, c gnet.Conn) {
-	if name == "" || c == nil {
-		return
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	// 只有握手后的连接才进入 ServiceConnections。
-	p.ServiceConnections[name] = c
-	if _, ok := p.Servers[name]; !ok {
-		// 如果服务尚未通过 etcd 注册，至少保留一个可路由的本地占位信息。
-		host, _, _ := net.SplitHostPort(c.RemoteAddr().String())
-		p.Servers[name] = &ServerInfo{Name: name, Type: serviceTypeFromName(name), IP: host}
-	}
-}
-
 type ServerInfo = service_common.ServerInfo
 
 func NewServerInfo(id int32, ip string, name string, serviceType string, port int32) ServerInfo {
@@ -380,9 +335,9 @@ func NewServerInfo(id int32, ip string, name string, serviceType string, port in
 
 func serviceTypeFromName(name string) string {
 	switch {
-	case strings.HasPrefix(name, "game"):
+	case strings.HasPrefix(name, "game_") && len(name) > len("game_"):
 		return "game"
-	case strings.HasPrefix(name, "gate"):
+	case strings.HasPrefix(name, "gate_") && len(name) > len("gate_"):
 		return "gate"
 	case strings.HasPrefix(name, "proxy"):
 		return "proxy"

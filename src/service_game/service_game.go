@@ -10,8 +10,10 @@ import (
 	"GoGameServer/src/codec"
 	"GoGameServer/src/config"
 	"GoGameServer/src/game"
+	gamepb "GoGameServer/src/game/pb"
 	"GoGameServer/src/lib"
 	"GoGameServer/src/pb"
+	"GoGameServer/src/protocol"
 	"GoGameServer/src/service_common"
 	"github.com/spf13/viper"
 	"go.uber.org/zap"
@@ -225,11 +227,12 @@ func (gs *GameServer) Run() {
 	}
 }
 
-// OnMessageReceived 按内部命令分发：登录创建 Client，登出停掉 Client，
-// 玩家消息转发给对应 Client 的消息通道。
+// OnMessageReceived 区分无状态客户端回显与旧的玩家会话命令。
 func (gs *GameServer) OnMessageReceived(msg *pb.ProtoInternal) {
 	protoMessage := &pb.ProtoInternal{}
 	switch msg.Cmd {
+	case pb.InternalProxyToGame:
+		lib.LogIfError(gs.replyToClient(msg), "GameServer client message error")
 	case pb.CMD_INTERNAL_PLAYER_LOGIN:
 		// TODO创建session，从消息获取playerid
 		client := gs.NewClient(nil, 0)
@@ -276,4 +279,29 @@ func (gs *GameServer) OnMessageReceived(msg *pb.ProtoInternal) {
 			}
 		}
 	}
+}
+
+func (gs *GameServer) replyToClient(request *pb.ProtoInternal) error {
+	message, err := protocol.Decode(request.Data)
+	if err != nil {
+		return err
+	}
+	if message.MsgID != gamepb.MsgIDPerson || request.Src == "" {
+		return nil
+	}
+	if gs.proxyConn == nil {
+		return io.ErrClosedPipe
+	}
+	// 消息验证通过后原样回显，保留 Seq 和原始消息体；会话由 Gate 管理。
+	packet, err := codec.EncodeMessage(&pb.ProtoInternal{
+		Cmd:       pb.InternalGameToProxy,
+		Dst:       request.Src,
+		SessionId: request.SessionId,
+		Data:      request.Data,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = gs.proxyConn.Write(packet)
+	return err
 }

@@ -8,6 +8,7 @@ message ProtoInternal {
     string Dst = 2;
     uint64 SessionId = 3;
     bytes Data = 4;
+    string Src = 5;
 }
 
 message GateToProxy {

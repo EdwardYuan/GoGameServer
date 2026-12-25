@@ -14,11 +14,11 @@
 
 ## 2. 接通 Gate 与 Proxy 的双向路由
 
-统一沿用 `ProtoInternal` 和既有命令，不新造信封。建议在 `proto/internal.proto` 追加 `string Src = 5` 并重新生成 Go 文件。Proxy 从已握手的连接绑定得出来源，不信任发送方填入的 `Src`；`Dst` 始终是目标服务名。M1 要求三个服务同步部署，不承诺旧节点混跑。
+统一沿用 `ProtoInternal` 和既有命令，不新造信封。`proto/internal.proto` 已追加 `string Src = 5` 并重新生成 Go 文件。Proxy 从已握手的连接绑定得出来源，不信任发送方填入的 `Src`；`Dst` 始终是目标服务名。M1 要求三个服务同步部署，不承诺旧节点混跑。
 
 | 跳段 | `Cmd` | `Dst` |
 | --- | --- | --- |
-| Gate → Proxy | `InternalGateToProxy` | 配置指定的 Game |
+| Gate → Proxy | `InternalGateToProxy` | `game_1`（M1 固定目标） |
 | Proxy → Game | `InternalProxyToGame` | 目标 Game |
 | Game → Proxy | `InternalGameToProxy` | 请求的 `Src`，即来源 Gate |
 | Proxy → Gate | `InternalProxyToGate` | 来源 Gate |
