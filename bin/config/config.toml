@@ -17,15 +17,15 @@ mode="demo"
 # target="login_1"
 # public_key="..."
 [storage]
-# 开启存档时改为 db，并指定唯一负责该存档文件的实例。
+# 开启存档时改为 db，并指定负责存档的实例。
 mode="off"
 # target="dbserver_1"
 [dbserver]
-path="players.db"
+# MySQL 连接由 GGS_MYSQL_DSN 提供；先执行 GoGameServer migrate。
+backend="mysql"
+# 本地演示可显式改为 backend="bbolt" 并设置 path="players.db"。
 addr="127.0.0.1"
 port="8891"
-[mysql]
-addr="127.0.0.1:3306"
 [etcd]
 endpoints="127.0.0.1:2359"
 [proxy]

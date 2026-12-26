@@ -7,7 +7,6 @@ import (
 	"math"
 
 	"GoGameServer/src/game"
-	"github.com/go-sql-driver/mysql"
 )
 
 // mysqlStore 拥有由启动阶段创建并交给它的连接池。
@@ -90,8 +89,7 @@ func (s *mysqlStore) save(ctx context.Context, id []byte, expected uint64, name 
 	if missing {
 		_, err = tx.ExecContext(ctx,
 			"INSERT INTO player_profiles (player_id, name, revision) VALUES (?, ?, ?)", id, next.Name, next.Revision)
-		var mysqlErr *mysql.MySQLError
-		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+		if mysqlErrorNumber(err) == 1062 {
 			// 先回滚并释放锁，再重新读取已提交的存档，判定是重发还是冲突。
 			return game.Profile{}, errConcurrentProfileInsert
 		}

@@ -4,7 +4,10 @@
 /.idea/watcherTasks.xml
 /.idea/workspace.xml
 *.exe
-/.github
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/go.yml
 *.log
 /bin/GoGameServer
 /bin/GoGameServer.exe

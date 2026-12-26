@@ -12,12 +12,12 @@ var (
 	AuthMode          string
 	LoginTarget       string
 	LoginPublicKey    string
-	MySqlUrl          string
 	EtcdUrl           string
 	DBServiceAddr     string
 	DBServicePort     string
 	StorageMode       string
 	StorageTarget     string
+	DBBackend         string
 	DBPath            string
 	ProxyAddr         string
 	ProxyPort         string

@@ -3,6 +3,7 @@ package service_db
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"time"
 
@@ -24,6 +25,8 @@ type ServiceDB struct {
 	mu           sync.Mutex
 	queue        chan dbJob
 	done         chan struct{}
+	runCtx       context.Context
+	cancelRun    context.CancelFunc
 	stopOnce     sync.Once
 }
 
@@ -52,10 +55,11 @@ func (s *ServiceDB) Start() (err error) {
 	if err = codec.SetDefaultCodecScheme(codec.CodecSchemeProtobuf); err != nil {
 		return err
 	}
-	if s.store, err = openProfileStore(config.DBPath); err != nil {
+	if s.store, err = openProfileStore(config.DBBackend, config.DBPath); err != nil {
 		return err
 	}
 	s.done = make(chan struct{})
+	s.runCtx, s.cancelRun = context.WithCancel(context.Background())
 	go s.Run()
 	if err = s.link.Start(config.ProxyAddr); err != nil {
 		return err
@@ -65,15 +69,28 @@ func (s *ServiceDB) Start() (err error) {
 	return err
 }
 
-func openProfileStore(path string) (profileStore, error) {
-	if path == "" {
-		return nil, errors.New("必须指定 dbserver.path")
+func openProfileStore(backend, path string) (profileStore, error) {
+	switch backend {
+	case "", "mysql":
+		ctx, cancel := context.WithTimeout(context.Background(), mysqlStartupLimit)
+		defer cancel()
+		store, err := openMySQLStore(ctx, os.Getenv(mysqlDSNEnv))
+		if err != nil {
+			return nil, err
+		}
+		return store, nil
+	case "bbolt":
+		if path == "" {
+			return nil, errors.New("bbolt 必须指定 dbserver.path")
+		}
+		store, err := Open(path)
+		if err != nil {
+			return nil, err
+		}
+		return store, nil
+	default:
+		return nil, errors.New("dbserver.backend 必须为 mysql 或 bbolt")
 	}
-	store, err := Open(path)
-	if err != nil {
-		return nil, err
-	}
-	return store, nil
 }
 
 func (s *ServiceDB) Stop() {
@@ -87,10 +104,16 @@ func (s *ServiceDB) Stop() {
 			select {
 			case <-s.done:
 			case <-time.After(3 * time.Second):
-				lib.SugarLogger.Errorf("DB 停机排空超时 instance=%s path=%s queued=%d", s.Name, config.DBPath, len(s.queue))
+				lib.SugarLogger.Errorf("DB 停机排空超时 instance=%s queued=%d", s.Name, len(s.queue))
+				s.cancelRun()
+				<-s.done
 			}
+			s.cancelRun()
 		}
 		s.link.FlushAndStop()
+		if s.store != nil {
+			lib.LogIfError(s.store.Close(), "关闭存档后端失败")
+		}
 	})
 }
 
@@ -120,8 +143,10 @@ func (s *ServiceDB) receive(msg *pb.ProtoInternal, send func([]byte) error) {
 
 func (s *ServiceDB) Run() {
 	defer close(s.done)
-	defer func() { lib.LogIfError(s.store.Close(), "关闭存档后端失败") }()
 	for j := range s.queue {
+		if s.runCtx.Err() != nil {
+			return
+		}
 		if j.msg.AdmissionExpired() {
 			j.reply(pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED, nil)
 			continue
@@ -131,7 +156,7 @@ func (s *ServiceDB) Run() {
 			j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
 			continue
 		}
-		ctx, cancel := context.WithDeadline(context.Background(), time.UnixMilli(j.msg.DeadlineUnixMilli))
+		ctx, cancel := context.WithDeadline(s.runCtx, time.UnixMilli(j.msg.DeadlineUnixMilli))
 		txStarted := time.Now()
 		operation := "db_load"
 		var p game.Profile
@@ -155,6 +180,9 @@ func (s *ServiceDB) Run() {
 		}
 		s.Observe(j.msg, operation, outcome, txStarted)
 		if err != nil && !conflict {
+			if _, mysqlBackend := s.store.(*mysqlStore); mysqlBackend {
+				err = mysqlOperationError("MySQL "+operation, err)
+			}
 			lib.SugarLogger.Errorf("存档失败 player=%q request=%d save=%t: %v", req.PlayerId, j.msg.RequestId, req.Save, err)
 			j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
 			continue

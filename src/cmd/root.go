@@ -17,6 +17,7 @@ package cmd
 
 import (
 	"GoGameServer/src/run"
+	"GoGameServer/src/service_db"
 	"fmt"
 	"log"
 	"os"
@@ -32,18 +33,15 @@ var cfgFile string
 var cpuprofile string
 var healthAddr string
 
-// rootCmd 表示在没有子命令时被调用的基础命令
 var rootCmd = &cobra.Command{
-	Use:   "run",
-	Short: "A brief description of your application",
-	Long: `A longer description that spans multiple lines and likely contains
-examples and usage of using your application. For example:
+	Use:   "GoGameServer",
+	Short: "GoGameServer 服务管理",
+}
 
-Cobra is a CLI library for Go that empowers applications.
-This application is a tool to generate the needed files
-to quickly create a Cobra application.`,
-	// 如果应用有关联的 action，
-	// 请取消下面这行的注释：
+var runCmd = &cobra.Command{
+	Use:   "run <服务类型> <实例编号>",
+	Short: "启动服务实例",
+	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// 显式指定的配置必须可读，避免部署时误用空配置启动。
 		if err := initConfig(); err != nil && cmd.Flags().Changed("config") {
@@ -57,7 +55,7 @@ to quickly create a Cobra application.`,
 			pprof.StartCPUProfile(f)
 			defer pprof.StopCPUProfile()
 		}
-		return run.StartServerWithHealth(cmd.Context(), args, healthAddr)
+		return run.StartServerWithHealth(cmd.Context(), append([]string{"run"}, args...), healthAddr)
 	},
 }
 
@@ -68,6 +66,19 @@ func Execute() {
 }
 
 func init() {
+	rootCmd.AddCommand(runCmd)
+	rootCmd.AddCommand(&cobra.Command{
+		Use:   "migrate",
+		Short: "使用 GGS_MYSQL_DSN 显式迁移 MySQL schema",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := service_db.MigrateMySQL(cmd.Context()); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "MySQL schema 已就绪")
+			return nil
+		},
+	})
 	// 在这里定义标志和配置设置。
 	// Cobra 支持持久标志，如果在此处定义，
 	// 它们将对整个应用全局有效。
@@ -79,7 +90,7 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&healthAddr, "health-addr", "", "HTTP 探针监听地址（默认关闭）")
 	viper.BindPFlag("cpuprofile", rootCmd.PersistentFlags().Lookup("cpuprofile"))
 	// Cobra 还支持仅在直接调用该命令时才运行的本地标志。
-	rootCmd.Flags().BoolP("toggle", "t", false, "Help message for toggle")
+	runCmd.Flags().BoolP("toggle", "t", false, "Help message for toggle")
 }
 
 // initConfig 读取配置文件，并在设置时读取环境变量。

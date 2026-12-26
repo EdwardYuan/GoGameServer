@@ -3,7 +3,6 @@ package service_db
 import (
 	"crypto/rand"
 	"database/sql"
-	_ "embed"
 	"errors"
 	"math"
 	"os"
@@ -12,9 +11,6 @@ import (
 	"GoGameServer/src/game"
 	"github.com/go-sql-driver/mysql"
 )
-
-//go:embed migrations/0001_player_profiles.sql
-var initialMySQLMigration string
 
 func TestMySQLStore(t *testing.T) {
 	dsn := os.Getenv("GOGAMESERVER_TEST_MYSQL_DSN")
@@ -43,23 +39,20 @@ func TestMySQLStore(t *testing.T) {
 	}()
 
 	cfg.DBName = dbName
-	cfg.MultiStatements = true
-	migrationDB, err := sql.Open("mysql", cfg.FormatDSN())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, migrationErr := migrationDB.ExecContext(t.Context(), initialMySQLMigration)
-	migrationDB.Close()
-	if migrationErr != nil {
-		t.Fatal(migrationErr)
-	}
-	cfg.MultiStatements = false
-	open := func() (*mysqlStore, error) {
-		db, err := sql.Open("mysql", cfg.FormatDSN())
-		if err != nil {
-			return nil, err
+	dsn = cfg.FormatDSN()
+	if s, err := openMySQLStore(t.Context(), dsn); !errors.Is(err, errMySQLSchemaMissing) {
+		if s != nil {
+			s.Close()
 		}
-		return &mysqlStore{db: db}, nil
+		t.Fatalf("空库应拒绝启动: %v", err)
+	}
+	for range 2 {
+		if err := migrateMySQL(t.Context(), dsn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := func() (*mysqlStore, error) {
+		return openMySQLStore(t.Context(), dsn)
 	}
 
 	t.Run("contract", func(t *testing.T) {
@@ -127,6 +120,18 @@ func TestMySQLStore(t *testing.T) {
 		}
 		if got, err := store.Load(ctx, "rollback"); err != nil || got != want {
 			t.Fatal(got, err)
+		}
+	})
+	t.Run("incompatible_schema", func(t *testing.T) {
+		if _, err := store.db.ExecContext(t.Context(), "UPDATE schema_version SET version = 2 WHERE id = 1"); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := openMySQLStore(t.Context(), dsn); err == nil {
+			s.Close()
+			t.Fatal("不兼容版本应拒绝启动")
+		}
+		if err := migrateMySQL(t.Context(), dsn); err == nil {
+			t.Fatal("迁移不得覆盖不兼容版本")
 		}
 	})
 }

@@ -1,6 +1,6 @@
 # 本地部署
 
-使用 Linux、Bash 4+、util-linux 的 `flock`、Go 1.26+、`protoc`、`protoc-gen-go`，以及同版本的 etcd v3 和 `etcdctl`。将工具所在目录加入 `PATH`。完整玩法示例不需要启动 RabbitMQ、Redis 或 MySQL。
+使用 Linux、Bash 4+、util-linux 的 `flock`、Go 1.26+、`protoc`、`protoc-gen-go`，以及同版本的 etcd v3 和 `etcdctl`。将工具所在目录加入 `PATH`。本地脚本显式选择 bbolt，完整玩法示例不需要启动 RabbitMQ、Redis 或 MySQL。
 
 ```sh
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
@@ -31,7 +31,25 @@ export PATH="$(go env GOPATH)/bin:$PATH" # 设置了 GOBIN 时改用该目录
 
 服务启动失败时，脚本会回收已启动的进程，并输出对应日志路径。如果停止超时，进程记录会被保留，可以根据日志排查后再次运行 `stop`。脚本生成的令牌和签名密钥仅供本机测试；当前 TCP 未启用 TLS。
 
-手动运行时仍可使用 `./scripts/build.sh` 和原示例 `bin/config/config.toml`。各角色共用 `GoGameServer --config <配置路径> --cpuprofile= run <角色> <实例编号>`，DB 相对路径以 DB 进程工作目录为准。
+手动运行时仍可使用 `./scripts/build.sh` 和示例 `bin/config/config.toml`。各角色共用 `GoGameServer --config <配置路径> --cpuprofile= run <角色> <实例编号>`。手动使用 bbolt 时须显式设置 `[dbserver].backend = "bbolt"` 和 `[dbserver].path = "players.db"`；相对路径以 DB 进程工作目录为准。
+
+## MySQL 存档
+
+`dbserver` 默认使用 MySQL 8.4，`[dbserver].backend` 可省略或设为 `"mysql"`。Game 启用 `[storage].mode = "db"`，并按需设定 `[storage].target = "dbserver_1"`。
+
+先创建空数据库，再用部署环境提供 `GGS_MYSQL_DSN`，格式为 Go MySQL 驱动 DSN，例如 `用户:密码@tcp(主机:3306)/库名?tls=true`。迁移进程应使用有建表、写入版本记录和校验 schema 权限的账号；运行中的 `dbserver` 仅需要读取 `schema_version`，以及读写 `player_profiles`（`SELECT`、`INSERT`、`UPDATE`）。
+
+```sh
+./scripts/build.sh
+./bin/GoGameServer migrate
+./bin/GoGameServer --config bin/config/config.toml --cpuprofile= run dbserver 1
+```
+
+迁移与启动分别在各自注入 DSN 的环境运行，启动 DB 前先启动 etcd 和 Proxy。`migrate` 使用内置迁移，当前版本已就绪时可重复执行；每个库由部署流程单独执行迁移。MySQL 的多条 DDL 不在同一事务内，迁移中断后应检查残留表和版本记录再恢复。`dbserver` 在连接及 schema 检查通过前不会连接 Proxy 或注册 etcd；失败时退出，不回退到 bbolt。
+
+默认连接池最多 8 个连接、保留最多 4 个空闲连接，连接最长使用 5 分钟。启动检查限时 5 秒；DSN 的 `timeout`、`readTimeout`、`writeTimeout` 默认也为 5 秒，可在 DSN 中覆盖。
+
+本地存储集成测试：给测试专用 MySQL 实例设置 `GOGAMESERVER_TEST_MYSQL_DSN`，执行 `go test ./src/service_db -run '^TestMySQLStore$' -count=1`。测试账号需要创建和删除临时库、建表及创建触发器的权限。Go CI 使用 MySQL 8.4 服务容器运行相同测试。
 
 ## 存活、就绪与停机
 
@@ -47,7 +65,7 @@ curl -i http://127.0.0.1:9205/readyz
 
 `SIGTERM` 或 `SIGINT` 触发摘流：就绪立即变为 503，服务停止受理新业务并撤销 etcd 注册。仅探针状态变化不会中断现有玩法，例如发现过期时，已绑定的 Gate 连接仍可继续访问可达的 Game。
 
-按 Gate → Game → DB/Login → Proxy → etcd 停止。Gate 拒绝新连接，向已有连接的新请求返回 `game_unavailable`，给先前已转发请求保留约 2.25 秒回复窗口。Game 取消未完成的登录、拒绝未进入业务处理的请求，并继续收集已受理的存档结果；DB 限时排空队列，Login 完成已入队认证。回复写出是尽力而为，连接断开时仍应按 [存档协议](game-handlers.md#玩家存档m63) 核对未确认写入。
+按 Gate → Game → DB/Login → Proxy → etcd 停止。Gate 拒绝新连接，向已有连接的新请求返回 `game_unavailable`，给先前已转发请求保留约 2.25 秒回复窗口。Game 取消未完成的登录、拒绝未进入业务处理的请求，并继续收集已受理的存档结果。DB 停止接收新请求并撤销注册，等待已受理的请求排空；撤销注册后若再等 3 秒仍未排空，则取消存储工作。工作协程退出后，DB 尝试刷新回复并关闭存储后端。Login 完成已入队认证。回复写出是尽力而为，连接断开时仍应按 [存档协议](game-handlers.md#玩家存档m63) 核对未确认写入。
 
 ## etcd TLS 与访问控制
 

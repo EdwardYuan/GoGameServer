@@ -1,6 +1,6 @@
 # 游戏持久化框架设计（草案）
 
-本文描述拟议方案，不代表当前实现。当前 `service_db` 使用 bbolt 保存玩家昵称及版本；首期拟接入 MySQL，并以现有玩家存档验证完整链路。
+本文描述首期设计。`service_db` 已支持 MySQL 玩家存档，bbolt 可显式用于本地演示；完整进程链路和领域扩展的交付状态见 [MySQL 持久化开发计划](mysql-persistence-implementation-plan.md)。
 
 ## 1. 目标与边界
 

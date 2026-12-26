@@ -157,6 +157,7 @@ public_key = "${credentials[0]}"
 mode = "db"
 target = "dbserver_1"
 [dbserver]
+backend = "bbolt"
 path = "players.db"
 EOF
 
