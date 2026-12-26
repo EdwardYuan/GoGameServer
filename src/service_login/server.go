@@ -35,6 +35,8 @@ type Server struct {
 type authJob struct {
 	msg  *pb.ProtoInternal
 	send func([]byte) error
+	server *service_common.ServerCommon
+	started time.Time
 }
 
 func NewServer(name string, id int) *Server {
@@ -108,11 +110,13 @@ func (s *Server) Ready() bool {
 	return !s.Draining() && s.registration.Current() && s.link.Ready()
 }
 
+func (s *Server) QueueDepth() int { return len(s.queue) }
+
 func (s *Server) receive(msg *pb.ProtoInternal, send func([]byte) error) {
 	if msg.Cmd != pb.InternalAuthRequest || msg.Dst != s.Name || msg.RequestId == 0 {
 		return
 	}
-	job := authJob{msg, send}
+	job := authJob{msg: msg, send: send, server: s.ServerCommon, started: time.Now()}
 	s.admission.Lock()
 	defer s.admission.Unlock()
 	if s.Draining() {
@@ -129,22 +133,22 @@ func (s *Server) receive(msg *pb.ProtoInternal, send func([]byte) error) {
 func (s *Server) Run() {
 	for job := range s.queue {
 		if job.msg.AdmissionExpired() {
-			job.reply(pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED, nil)
+			job.reply(pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED, nil, false)
 			continue
 		}
-		data, err := s.issue(job.msg, time.Now())
+		data, denied, err := s.issue(job.msg, time.Now())
 		if err != nil {
-			job.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
+			job.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil, false)
 			continue
 		}
-		job.reply(pb.RouteStatus_ROUTE_OK, data)
+		job.reply(pb.RouteStatus_ROUTE_OK, data, denied)
 	}
 }
 
-func (s *Server) issue(msg *pb.ProtoInternal, now time.Time) ([]byte, error) {
+func (s *Server) issue(msg *pb.ProtoInternal, now time.Time) ([]byte, bool, error) {
 	var request pb.AuthRequest
 	if proto.Unmarshal(msg.Data, &request) != nil || len(request.Nonce) != 32 || len(request.Credential) > 512 {
-		return nil, errors.New("认证请求格式错误")
+		return nil, false, errors.New("认证请求格式错误")
 	}
 	player, ok := s.accounts[sha256.Sum256([]byte(request.Credential))]
 	if len(request.Credential) < 32 {
@@ -156,17 +160,27 @@ func (s *Server) issue(msg *pb.ProtoInternal, now time.Time) ([]byte, error) {
 		ExpiresUnixMilli: now.Add(10 * time.Second).UnixMilli(),
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return proto.Marshal(&pb.AuthTicket{Claims: claims, Signature: ed25519.Sign(s.key, claims)})
+	data, err := proto.Marshal(&pb.AuthTicket{Claims: claims, Signature: ed25519.Sign(s.key, claims)})
+	return data, !ok, err
 }
 
-func (j authJob) reply(status pb.RouteStatus, data []byte) {
+func (j authJob) reply(status pb.RouteStatus, data []byte, denied bool) {
 	packet, err := codec.EncodeMessage(&pb.ProtoInternal{
 		Cmd: pb.InternalAuthResponse, Dst: j.msg.Src, RequestId: j.msg.RequestId, Status: status, Data: data,
+		OriginGate: j.msg.OriginGate, OriginRequestId: j.msg.OriginRequestId,
 	})
 	if err == nil {
 		err = j.send(packet)
 	}
+	outcome := service_common.RouteOutcome(status)
+	if denied {
+		outcome = "denied"
+	}
+	if err != nil {
+		outcome = "send_error"
+	}
+	j.server.Observe(j.msg, "login_auth", outcome, j.started)
 	lib.LogIfError(err, "Login 发送认证结果失败")
 }

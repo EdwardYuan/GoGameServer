@@ -30,6 +30,8 @@ type ServiceDB struct {
 type dbJob struct {
 	msg  *pb.ProtoInternal
 	send func([]byte) error
+	server *service_common.ServerCommon
+	started time.Time
 }
 
 func NewServiceDB(name string, idx int) *ServiceDB {
@@ -88,11 +90,13 @@ func (s *ServiceDB) Ready() bool {
 	return !s.Draining() && s.registration.Current() && s.link.Ready()
 }
 
+func (s *ServiceDB) QueueDepth() int { return len(s.queue) }
+
 func (s *ServiceDB) receive(msg *pb.ProtoInternal, send func([]byte) error) {
 	if msg.Cmd != pb.InternalProfileRequest || msg.Dst != s.Name || msg.RequestId == 0 {
 		return
 	}
-	j := dbJob{msg, send}
+	j := dbJob{msg: msg, send: send, server: s.ServerCommon, started: time.Now()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.Draining() {
@@ -120,15 +124,28 @@ func (s *ServiceDB) Run() {
 			continue
 		}
 		ctx, cancel := context.WithDeadline(context.Background(), time.UnixMilli(j.msg.DeadlineUnixMilli))
+		txStarted := time.Now()
+		operation := "db_load"
 		var p game.Profile
 		var err error
 		if req.Save {
+			operation = "db_save"
 			p, err = s.store.Save(ctx, req.PlayerId, req.ExpectedRevision, req.Name)
 		} else {
 			p, err = s.store.Load(ctx, req.PlayerId)
 		}
 		cancel()
 		conflict := errors.Is(err, game.ErrConflict)
+		outcome := "ok"
+		switch {
+		case conflict:
+			outcome = "conflict"
+		case errors.Is(err, context.DeadlineExceeded):
+			outcome = "deadline"
+		case err != nil:
+			outcome = "error"
+		}
+		s.Observe(j.msg, operation, outcome, txStarted)
 		if err != nil && !conflict {
 			lib.SugarLogger.Errorf("存档失败 player=%q request=%d save=%t: %v", req.PlayerId, j.msg.RequestId, req.Save, err)
 			j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
@@ -144,9 +161,15 @@ func (s *ServiceDB) Run() {
 }
 
 func (j dbJob) reply(status pb.RouteStatus, data []byte) {
-	packet, err := codec.EncodeMessage(&pb.ProtoInternal{Cmd: pb.InternalProfileResponse, Dst: j.msg.Src, RequestId: j.msg.RequestId, Status: status, Data: data})
+	packet, err := codec.EncodeMessage(&pb.ProtoInternal{Cmd: pb.InternalProfileResponse, Dst: j.msg.Src, RequestId: j.msg.RequestId, Status: status, Data: data,
+		OriginGate: j.msg.OriginGate, OriginRequestId: j.msg.OriginRequestId})
 	if err == nil {
 		err = j.send(packet)
 	}
+	outcome := service_common.RouteOutcome(status)
+	if err != nil {
+		outcome = "send_error"
+	}
+	j.server.Observe(j.msg, "db_reply", outcome, j.started)
 	lib.LogIfError(err, "DB 发送存档结果失败")
 }
