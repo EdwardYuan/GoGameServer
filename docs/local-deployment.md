@@ -51,6 +51,17 @@ export PATH="$(go env GOPATH)/bin:$PATH" # 设置了 GOBIN 时改用该目录
 
 本地存储集成测试：给测试专用 MySQL 实例设置 `GOGAMESERVER_TEST_MYSQL_DSN`，执行 `go test ./src/service_db -run '^TestMySQLStore$' -count=1`。测试账号需要创建和删除临时库、建表及创建触发器的权限。Go CI 使用 MySQL 8.4 服务容器运行相同测试。
 
+### 完整进程验收
+
+在 Linux 上将 `etcd` v3 加入 `PATH`，并为专用 MySQL 8.4 实例设置 `GOGAMESERVER_TEST_MYSQL_DSN`。测试账号需能创建和删除临时库、执行迁移及重命名临时库内的表。验收自行选择本地端口、创建并清理独立数据库，使用独立 Login 签发认证票据。
+
+```sh
+./scripts/gen-proto-go.sh
+GOGAMESERVER_MYSQL_E2E=1 go test -race ./src/run -run '^TestMySQLPersistenceE2E$' -count=1 -v
+```
+
+验收通过 Gate 的 TCP 客户端执行登录、读档、改名和重连，重启 Game、DB 后复用原 MySQL 库。测试还检查表暂时不可用时的错误与恢复，以及领域操作的类型化结果、调用权限和未注册操作拒绝。测试处理器仅在验收进程中注册；Go CI 会运行此验收。
+
 ## 存活、就绪与停机
 
 本地部署可用 `GGS_HEALTH_BASE_PORT=9201 ./scripts/local-stack.sh start` 开启 HTTP 探针。Proxy、Login、DB、Game、Gate 依次使用回环端口 9201–9205。手动启动时，为每个实例指定独立的 `--health-addr 127.0.0.1:<端口>`；默认关闭。探针不需要凭证，建议绑定回环或管理网络。

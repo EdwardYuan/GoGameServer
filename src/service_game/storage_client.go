@@ -45,19 +45,11 @@ func (c *storageClient) Save(ctx context.Context, id string, expected uint64, na
 
 func (c *storageClient) request(ctx context.Context, req *pb.ProfileRequest) (game.Profile, error) {
 	var zero game.Profile
-	if c.rpc.directory.Candidate("dbserver", c.target) == "" {
-		return zero, errors.New("存档服务未就绪")
-	}
-	data, err := proto.Marshal(req)
+	res, err := c.exchange(ctx, req)
 	if err != nil {
 		return zero, err
 	}
-	data, err = c.rpc.call(ctx, c.target, pb.InternalProfileRequest, pb.InternalProfileResponse, data)
-	if err != nil {
-		return zero, err
-	}
-	var res pb.ProfileResponse
-	if proto.Unmarshal(data, &res) != nil || res.PlayerId != req.PlayerId {
+	if res.PlayerId != req.PlayerId {
 		return zero, errors.New("存档响应无效")
 	}
 	if res.Conflict {
@@ -68,4 +60,44 @@ func (c *storageClient) request(ctx context.Context, req *pb.ProfileRequest) (ga
 		return zero, errors.New("存档响应内容不匹配")
 	}
 	return game.Profile{Name: res.Name, Revision: res.Revision}, nil
+}
+
+// CallStorageOperation is the transport adapter for game-specific typed
+// clients. Call it after Start with a deadline, outside the Game event loop.
+func (gs *GameServer) CallStorageOperation(ctx context.Context, operation string, req, res proto.Message) error {
+	if operation == "" {
+		return errors.New("领域操作名称不能为空")
+	}
+	client, ok := gs.store.(*storageClient)
+	if !ok {
+		return errors.New("未启用 DB 存储")
+	}
+	payload, err := proto.Marshal(req)
+	if err != nil {
+		return err
+	}
+	reply, err := client.exchange(ctx, &pb.ProfileRequest{Operation: operation, Payload: payload})
+	if err != nil {
+		return err
+	}
+	return proto.Unmarshal(reply.Payload, res)
+}
+
+func (c *storageClient) exchange(ctx context.Context, req *pb.ProfileRequest) (*pb.ProfileResponse, error) {
+	if c.rpc.directory.Candidate("dbserver", c.target) == "" {
+		return nil, errors.New("存档服务未就绪")
+	}
+	data, err := proto.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	data, err = c.rpc.call(ctx, c.target, pb.InternalProfileRequest, pb.InternalProfileResponse, data)
+	if err != nil {
+		return nil, err
+	}
+	var res pb.ProfileResponse
+	if proto.Unmarshal(data, &res) != nil || res.Operation != req.Operation {
+		return nil, errors.New("存储响应无效")
+	}
+	return &res, nil
 }

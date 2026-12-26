@@ -28,6 +28,8 @@ type ServiceDB struct {
 	runCtx       context.Context
 	cancelRun    context.CancelFunc
 	stopOnce     sync.Once
+	operations   map[string]storageOperation
+	started      bool
 }
 
 type dbJob struct {
@@ -44,6 +46,9 @@ func NewServiceDB(name string, idx int) *ServiceDB {
 }
 
 func (s *ServiceDB) Start() (err error) {
+	s.mu.Lock()
+	s.started = true
+	s.mu.Unlock()
 	defer func() {
 		if err != nil {
 			s.Stop()
@@ -157,6 +162,11 @@ func (s *ServiceDB) Run() {
 			continue
 		}
 		ctx, cancel := context.WithDeadline(s.runCtx, time.UnixMilli(j.msg.DeadlineUnixMilli))
+		if req.Operation != "" {
+			s.runStorageOperation(ctx, j, &req)
+			cancel()
+			continue
+		}
 		txStarted := time.Now()
 		operation := "db_load"
 		var p game.Profile
@@ -187,12 +197,7 @@ func (s *ServiceDB) Run() {
 			j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
 			continue
 		}
-		data, err := proto.Marshal(&pb.ProfileResponse{PlayerId: req.PlayerId, Name: p.Name, Revision: p.Revision, Conflict: conflict})
-		if err != nil {
-			j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
-			continue
-		}
-		j.reply(pb.RouteStatus_ROUTE_OK, data)
+		j.replyMessage(&pb.ProfileResponse{PlayerId: req.PlayerId, Name: p.Name, Revision: p.Revision, Conflict: conflict})
 	}
 }
 

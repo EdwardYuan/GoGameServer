@@ -31,11 +31,12 @@ jobs:
       - name: Generate protobuf
         run: |
           sudo apt-get update
-          sudo apt-get install -y protobuf-compiler
+          sudo apt-get install -y protobuf-compiler etcd-server
           go install google.golang.org/protobuf/cmd/protoc-gen-go
           ./scripts/gen-proto-go.sh
       - run: go build ./...
       - run: go vet ./...
       - run: go test -race ./... -count=1
         env:
+          GOGAMESERVER_MYSQL_E2E: "1"
           GOGAMESERVER_TEST_MYSQL_DSN: root:integration-only@tcp(127.0.0.1:${{ job.services.mysql.ports[3306] }})/

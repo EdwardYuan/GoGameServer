@@ -50,6 +50,9 @@ message ProfileRequest {
     bool save = 2;
     uint64 expected_revision = 3;
     string name = 4;
+    // 非空时使用领域操作；旧存档字段留空。
+    string operation = 5;
+    bytes payload = 6;
 }
 
 message ProfileResponse {
@@ -57,6 +60,8 @@ message ProfileResponse {
     uint64 revision = 2;
     string name = 3;
     bool conflict = 4;
+    string operation = 5;
+    bytes payload = 6;
 }
 
 message GateToProxy {
