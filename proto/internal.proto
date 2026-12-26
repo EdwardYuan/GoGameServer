@@ -15,6 +15,9 @@ message ProtoInternal {
     int64 DeadlineUnixMilli = 7;
     int32 ClientSeq = 8;
     RouteStatus Status = 9;
+    // Game 发起内部 RPC 时保留源 Gate 的请求标识，仅用于日志关联。
+    string OriginGate = 10;
+    uint64 OriginRequestId = 11;
 }
 
 enum RouteStatus {

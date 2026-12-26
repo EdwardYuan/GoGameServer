@@ -7,6 +7,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"GoGameServer/src/codec"
 	"GoGameServer/src/pb"
@@ -20,6 +21,7 @@ type serviceRPC struct {
 	directory service_common.Directory
 	next      atomic.Uint64
 	calls     sync.Map
+	observer  *service_common.ServerCommon
 }
 
 type pendingCall struct {
@@ -58,7 +60,12 @@ func (c *serviceRPC) call(ctx context.Context, target string, cmd, response int3
 		return nil, context.DeadlineExceeded
 	}
 	id := c.next.Add(1)
-	packet, err := codec.EncodeMessage(&pb.ProtoInternal{Cmd: cmd, Dst: target, RequestId: id, DeadlineUnixMilli: deadline.UnixMilli(), Data: data})
+	msg := &pb.ProtoInternal{Cmd: cmd, Src: c.game, Dst: target, RequestId: id, DeadlineUnixMilli: deadline.UnixMilli(), Data: data}
+	service_common.SetRequestOrigin(ctx, msg)
+	started := time.Now()
+	outcome := "encode_error"
+	defer func() { c.observer.Observe(msg, "game_rpc", outcome, started) }()
+	packet, err := codec.EncodeMessage(msg)
 	if err != nil {
 		return nil, err
 	}
@@ -66,12 +73,18 @@ func (c *serviceRPC) call(ctx context.Context, target string, cmd, response int3
 	c.calls.Store(id, call)
 	defer c.calls.Delete(id)
 	if err = c.send(packet); err != nil {
+		outcome = "send_error"
 		return nil, err
 	}
 	select {
 	case <-ctx.Done():
+		outcome = "canceled"
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			outcome = "deadline"
+		}
 		return nil, ctx.Err()
 	case reply := <-call.reply:
+		outcome = service_common.RouteOutcome(reply.Status)
 		if reply.Status == pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED {
 			return nil, context.DeadlineExceeded
 		}

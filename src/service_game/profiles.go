@@ -11,6 +11,8 @@ import (
 
 	"GoGameServer/src/game"
 	"GoGameServer/src/lib"
+	"GoGameServer/src/pb"
+	"GoGameServer/src/service_common"
 	"GoGameServer/src/service_game/sessionpb"
 	"google.golang.org/protobuf/proto"
 )
@@ -27,6 +29,7 @@ type profileJob struct {
 	change    *sessionpb.SetName
 	result    game.Profile
 	err       error
+	started   time.Time
 }
 
 func storageRejection(err error, expired bool) *sessionpb.Rejection {
@@ -53,10 +56,10 @@ func (gs *GameServer) beginProfile(s *playerSession, body proto.Message, seq int
 			return &sessionpb.Rejection{Code: "invalid_name"}
 		}
 	}
-	j := &profileJob{player: s.player, session: s, conn: s.conn, seq: seq, requestID: id, send: send, change: change}
+	j := &profileJob{player: s.player, session: s, conn: s.conn, seq: seq, requestID: id, send: send, change: change, started: time.Now()}
 	gs.pendingProfiles[s.player] = j
 	// 已受理的写入独立于连接和 Game 的取消信号，停机时留出有限时间等待确认。
-	ctx, cancel := context.WithTimeout(context.Background(), storageTimeout)
+	ctx, cancel := context.WithTimeout(service_common.WithRequestOrigin(context.Background(), j.conn.gate, id), storageTimeout)
 	go func() {
 		defer cancel()
 		if change != nil {
@@ -90,9 +93,22 @@ func (gs *GameServer) finishProfile(j *profileJob) {
 		}
 		reply = &sessionpb.Profile{Name: j.result.Name, Revision: j.result.Revision}
 	}
-	if gs.sessions.connected[j.conn] == j.session {
-		lib.LogIfError(sendClientMessage(j.conn, j.seq, reply, j.requestID, j.send), "发送存档结果失败")
+	outcome := "ok"
+	if rejection, ok := reply.(*sessionpb.Rejection); ok {
+		outcome = rejection.Code
 	}
+	if gs.sessions.connected[j.conn] == j.session {
+		if err := sendClientMessage(j.conn, j.seq, reply, j.requestID, j.send); err != nil {
+			outcome = "send_error"
+			lib.LogIfError(err, "发送存档结果失败")
+		}
+	}
+	gs.observeProfile(j, outcome)
+}
+
+func (gs *GameServer) observeProfile(j *profileJob, outcome string) {
+	gs.Observe(&pb.ProtoInternal{Cmd: pb.InternalGameToProxy, Src: gs.serviceName(), Dst: j.conn.gate,
+		SessionId: j.conn.id, RequestId: j.requestID, ClientSeq: j.seq}, "game_profile", outcome, j.started)
 }
 
 func (gs *GameServer) drainProfiles() {
@@ -104,6 +120,7 @@ func (gs *GameServer) drainProfiles() {
 			gs.finishProfile(j)
 		case <-timer.C:
 			for _, j := range gs.pendingProfiles {
+				gs.observeProfile(j, "drain_timeout")
 				slog.Error("停机等待存档超时", "player", j.player, "request", j.requestID, "save", j.change != nil)
 			}
 			return

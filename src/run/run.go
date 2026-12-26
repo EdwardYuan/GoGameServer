@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strconv"
@@ -42,6 +43,7 @@ func StartServerWithHealth(ctx context.Context, args []string, healthAddr string
 	var Svr interface {
 		service_common.Service
 		Ready() bool
+		WriteRequestMetrics(io.Writer)
 	}
 	// 初始化全局变量
 	global.Init(serviceName)
@@ -71,7 +73,15 @@ func StartServerWithHealth(ctx context.Context, args []string, healthAddr string
 	default:
 		return fmt.Errorf("未知服务类型: %s", serviceType)
 	}
-	probe, err := startProbe(ctx, healthAddr, Svr.Ready)
+	probe, err := startProbe(ctx, healthAddr, Svr.Ready, func(w io.Writer) {
+		Svr.WriteRequestMetrics(w)
+		if queue, ok := Svr.(interface{ QueueDepth() int }); ok {
+			fmt.Fprintf(w, "# TYPE ggs_queue_depth gauge\nggs_queue_depth %d\n", queue.QueueDepth())
+		}
+		if connections, ok := Svr.(interface{ ConnectionCount() int }); ok {
+			fmt.Fprintf(w, "# TYPE ggs_connections gauge\nggs_connections %d\n", connections.ConnectionCount())
+		}
+	})
 	if err != nil {
 		return err
 	}

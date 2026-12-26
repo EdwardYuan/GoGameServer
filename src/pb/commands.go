@@ -31,6 +31,7 @@ func RouteFailure(request *ProtoInternal, status RouteStatus) *ProtoInternal {
 		Cmd: InternalRouteFailure, Dst: request.Src, Src: request.Dst,
 		SessionId: request.SessionId, RequestId: request.RequestId,
 		ClientSeq: request.ClientSeq, Status: status,
+		OriginGate: request.OriginGate, OriginRequestId: request.OriginRequestId,
 	}
 }
 

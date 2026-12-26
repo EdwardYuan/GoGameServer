@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"runtime"
 	"sync/atomic"
 	"time"
 
@@ -17,7 +19,7 @@ type healthProbe struct {
 	server  *http.Server
 }
 
-func startProbe(ctx context.Context, addr string, ready func() bool) (*healthProbe, error) {
+func startProbe(ctx context.Context, addr string, ready func() bool, metrics func(io.Writer)) (*healthProbe, error) {
 	probe := &healthProbe{}
 	if addr == "" {
 		return probe, nil
@@ -42,6 +44,16 @@ func startProbe(ctx context.Context, addr string, ready func() bool) (*healthPro
 		default:
 			fmt.Fprintln(w, "ok")
 		}
+	})
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		isReady := 0
+		if ctx.Err() == nil && probe.started.Load() && ready() {
+			isReady = 1
+		}
+		fmt.Fprintf(w, "# TYPE ggs_ready gauge\nggs_ready %d\n", isReady)
+		fmt.Fprintf(w, "# TYPE ggs_go_goroutines gauge\nggs_go_goroutines %d\n", runtime.NumGoroutine())
+		metrics(w)
 	})
 	probe.server = &http.Server{
 		Handler: mux, ReadHeaderTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second,

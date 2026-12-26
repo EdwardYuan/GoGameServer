@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"GoGameServer/src/game"
+	"GoGameServer/src/pb"
+	"GoGameServer/src/service_common"
 	"GoGameServer/src/service_game/sessionpb"
 	"google.golang.org/protobuf/proto"
 )
@@ -20,6 +22,7 @@ type loginAttempt struct {
 	send             func([]byte) error
 	ctx              context.Context
 	cancel           context.CancelFunc
+	started          time.Time
 }
 
 type loginResult struct {
@@ -52,9 +55,9 @@ func (gs *GameServer) beginLogin(conn connectionID, credential string, seq int32
 	default:
 		return &sessionpb.Rejection{Code: "auth_unavailable"}
 	}
-	ctx, cancel := context.WithTimeout(gs.ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(service_common.WithRequestOrigin(gs.ctx, conn.gate, requestID), 2*time.Second)
 	s.loginOrder++
-	a := &loginAttempt{conn: conn, order: s.loginOrder, seq: seq, requestID: requestID, send: send, ctx: ctx, cancel: cancel}
+	a := &loginAttempt{conn: conn, order: s.loginOrder, seq: seq, requestID: requestID, send: send, ctx: ctx, cancel: cancel, started: time.Now()}
 	s.pending[conn] = a
 	gs.authWorkers.Go(func() {
 		defer func() { <-s.slots }()
@@ -105,7 +108,17 @@ func (gs *GameServer) finishLogin(result *loginResult) error {
 	}
 	delete(gs.sessions.pending, a.conn)
 	a.cancel()
-	return sendClientMessage(a.conn, a.seq, response, a.requestID, a.send)
+	err := sendClientMessage(a.conn, a.seq, response, a.requestID, a.send)
+	outcome := "ok"
+	if rejection, ok := response.(*sessionpb.Rejection); ok {
+		outcome = rejection.Code
+	}
+	if err != nil {
+		outcome = "send_error"
+	}
+	gs.Observe(&pb.ProtoInternal{Cmd: pb.InternalGameToProxy, Src: gs.serviceName(), Dst: a.conn.gate,
+		SessionId: a.conn.id, RequestId: a.requestID, ClientSeq: a.seq}, "game_login", outcome, a.started)
+	return err
 }
 
 // 认证成功后单独计时，加载完成前不创建 Agent 或绑定连接。
@@ -117,7 +130,7 @@ func (gs *GameServer) loadProfile(a *loginAttempt, id string) bool {
 		return false
 	}
 	a.cancel()
-	ctx, cancel := context.WithTimeout(gs.ctx, storageTimeout)
+	ctx, cancel := context.WithTimeout(service_common.WithRequestOrigin(gs.ctx, a.conn.gate, a.requestID), storageTimeout)
 	a.ctx, a.cancel = ctx, cancel
 	gs.authWorkers.Go(func() {
 		defer func() { <-s.slots }()

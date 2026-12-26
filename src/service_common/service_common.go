@@ -25,6 +25,7 @@ type ServerCommon struct {
 	SvrTick   *time.Ticker
 	closeOnce sync.Once
 	draining  atomic.Bool
+	metrics   requestMetrics
 }
 
 // Draining 表示服务已开始停止受理新请求。

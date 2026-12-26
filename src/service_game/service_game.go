@@ -111,6 +111,7 @@ func (gs *GameServer) Start() (err error) {
 		return err
 	}
 	if gs.loginService != nil || gs.store != nil {
+		gs.rpc.observer = gs.ServerCommon
 		if err = gs.rpc.start(gs.Name, config.EtcdUrl, gs.proxy.Send); err != nil {
 			return err
 		}
@@ -155,6 +156,15 @@ func (gs *GameServer) Ready() bool {
 	return !gs.Draining() && gs.registration.Current() && gs.proxy.Ready() &&
 		(gs.loginService == nil || gs.rpc.directory.Candidate("login", gs.loginService.target) != "") &&
 		(gs.store == nil || gs.rpc.directory.Candidate("dbserver", config.StorageTarget) != "")
+}
+
+func (gs *GameServer) QueueDepth() int { return len(gs.recvChan) }
+
+func (gs *GameServer) serviceName() string {
+	if gs.ServerCommon == nil {
+		return ""
+	}
+	return gs.Name
 }
 
 // Run 处理 ProxyLink 投递的业务消息。
@@ -215,14 +225,17 @@ func (gs *GameServer) onMessageReceived(msg *pb.ProtoInternal, send func([]byte)
 }
 
 func (gs *GameServer) replyToClient(request *pb.ProtoInternal, send func([]byte) error) error {
+	started := time.Now()
 	if request.Src == "" {
 		return fmt.Errorf("client request has no source Gate")
 	}
 	if request.AdmissionExpired() {
+		gs.Observe(request, "game_request", "deadline", started)
 		return sendRouteFailure(request, pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED, send)
 	}
 	message, err := protocol.Decode(request.Data)
 	if err != nil {
+		gs.Observe(request, "game_request", "invalid_frame", started)
 		return err
 	}
 	conn := connectionID{request.Src, request.SessionId}
@@ -261,12 +274,23 @@ func (gs *GameServer) replyToClient(request *pb.ProtoInternal, send func([]byte)
 		return fmt.Errorf("no client handler for message id %d", message.MsgID)
 	}
 	if err != nil {
+		gs.Observe(request, "game_request", "handler_error", started)
 		return fmt.Errorf("client handler %d: %w", message.MsgID, err)
 	}
 	if response == nil {
+		gs.Observe(request, "game_request", "accepted", started)
 		return nil
 	}
-	return sendClientMessage(conn, message.Seq, response, request.RequestId, send)
+	outcome := "ok"
+	if _, rejected := response.(*sessionpb.Rejection); rejected {
+		outcome = "rejected"
+	}
+	err = sendClientMessage(conn, message.Seq, response, request.RequestId, send)
+	if err != nil {
+		outcome = "send_error"
+	}
+	gs.Observe(request, "game_request", outcome, started)
+	return err
 }
 
 func sendRouteFailure(request *pb.ProtoInternal, status pb.RouteStatus, send func([]byte) error) error {
@@ -293,6 +317,7 @@ func sendClientMessage(conn connectionID, seq int32, response proto.Message, req
 		Dst:       conn.gate,
 		SessionId: conn.id,
 		RequestId: requestID,
+		ClientSeq: seq,
 		Data:      data,
 	})
 	if err != nil {

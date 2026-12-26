@@ -193,7 +193,14 @@ func (s *ServiceGate) forwardRequest(client *clientConnection, id uint64, data [
 	if err != nil {
 		return nil
 	}
+	started := time.Now()
+	request := &pb.ProtoInternal{
+		Cmd: pb.InternalGateToProxy, Src: s.Name, SessionId: id, Data: data,
+		RequestId: s.nextRequest.Add(1), ClientSeq: header.Seq,
+		DeadlineUnixMilli: started.Add(requestAdmissionTimeout).UnixMilli(),
+	}
 	if s.Draining() {
+		s.Observe(request, "gate_forward", "draining", started)
 		client.reject(header.Seq, "game_unavailable")
 		return nil
 	}
@@ -202,27 +209,35 @@ func (s *ServiceGate) forwardRequest(client *clientConnection, id uint64, data [
 	if newRoute {
 		candidate := s.gameCandidate()
 		if candidate == "" {
+			s.Observe(request, "gate_forward", "no_candidate", started)
 			client.reject(header.Seq, "game_unavailable")
 			return nil
 		}
 		target = &candidate
 		client.game.Store(target)
 	}
-	packet, err := codec.EncodeMessage(&pb.ProtoInternal{
-		Cmd: pb.InternalGateToProxy, Dst: *target, SessionId: id, Data: data,
-		RequestId: s.nextRequest.Add(1), ClientSeq: header.Seq,
-		DeadlineUnixMilli: time.Now().Add(requestAdmissionTimeout).UnixMilli(),
-	})
+	request.Dst = *target
+	packet, err := codec.EncodeMessage(request)
 	if err != nil {
+		s.Observe(request, "gate_forward", "encode_error", started)
 		return err
 	}
 	err = send(packet)
 	if errors.Is(err, service_common.ErrProxyUnavailable) {
+		s.Observe(request, "gate_forward", "proxy_unavailable", started)
 		if newRoute {
 			client.game.Store(nil)
 		}
 		client.reject(header.Seq, "game_unavailable")
 		return nil
+	}
+	switch {
+	case errors.Is(err, service_common.ErrProxyQueueFull):
+		s.Observe(request, "gate_forward", "overloaded", started)
+	case err != nil:
+		s.Observe(request, "gate_forward", "send_error", started)
+	default:
+		s.Observe(request, "gate_forward", "queued", started)
 	}
 	return err
 }
@@ -249,11 +264,18 @@ func (s *ServiceGate) Ready() bool {
 	return !s.Draining() && s.listener.Ready() && s.registration.Current() && s.proxy.Ready() && s.gameCandidate() != ""
 }
 
+func (s *ServiceGate) ConnectionCount() int {
+	s.sessionsMu.RLock()
+	defer s.sessionsMu.RUnlock()
+	return len(s.sessions)
+}
+
 func (s *ServiceGate) Run() {
 	<-s.CloseChan
 }
 
 func (s *ServiceGate) handleMessage(msg *pb.ProtoInternal) {
+	started := time.Now()
 	if msg.Dst != s.Name {
 		return
 	}
@@ -271,11 +293,15 @@ func (s *ServiceGate) handleMessage(msg *pb.ProtoInternal) {
 	case pb.InternalCloseClient:
 		client.close()
 	case pb.InternalProxyToGate:
+		if msg.RequestId != 0 {
+			s.Observe(msg, "gate_reply", "received", started)
+		}
 		client.write(msg.Data)
 	case pb.InternalRouteFailure:
 		if msg.RequestId == 0 {
 			return
 		}
+		s.Observe(msg, "gate_reply", service_common.RouteOutcome(msg.Status), started)
 		switch msg.Status {
 		case pb.RouteStatus_ROUTE_UNAVAILABLE:
 			client.reject(msg.ClientSeq, "game_unavailable")

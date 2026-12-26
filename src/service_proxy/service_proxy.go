@@ -87,6 +87,7 @@ func (p *ServiceProxy) OnTraffic(c gnet.Conn) (action gnet.Action) {
 }
 
 func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
+	started := time.Now()
 	msg := &pb.ProtoInternal{}
 	if err := codec.Unmarshal(frame, msg); err != nil {
 		lib.LogIfError(err, "ServiceProxy unmarshal message error")
@@ -165,9 +166,11 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
 	msg.Src = name
 	correlated := (msg.Cmd == pb.InternalProxyToGame || msg.Cmd == pb.InternalAuthRequest || msg.Cmd == pb.InternalProfileRequest) && msg.RequestId != 0
 	if correlated && msg.AdmissionExpired() {
+		p.Observe(msg, "proxy_route", "deadline", started)
 		return rejectRoute(c, msg, pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED)
 	}
 	if dst == nil {
+		p.Observe(msg, "proxy_route", "target_disconnected", started)
 		if correlated {
 			return rejectRoute(c, msg, pb.RouteStatus_ROUTE_UNAVAILABLE)
 		}
@@ -178,6 +181,7 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
 	p.mu.RLock()
 	if p.Draining() {
 		p.mu.RUnlock()
+		p.Observe(msg, "proxy_route", "draining", started)
 		if correlated {
 			return rejectRoute(c, msg, pb.RouteStatus_ROUTE_UNAVAILABLE)
 		}
@@ -186,9 +190,13 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
 	select {
 	case p.forward <- routedMessage{conn: dst, msg: msg}:
 		p.mu.RUnlock()
+		if msg.RequestId != 0 {
+			p.Observe(msg, "proxy_route", "queued", started)
+		}
 		return gnet.None
 	default:
 		p.mu.RUnlock()
+		p.Observe(msg, "proxy_route", "overloaded", started)
 		if correlated {
 			return rejectRoute(c, msg, pb.RouteStatus_ROUTE_OVERLOADED)
 		}
@@ -254,6 +262,14 @@ func (p *ServiceProxy) Ready() bool {
 	return !p.Draining() && p.listener.Ready() && p.registration.Current()
 }
 
+func (p *ServiceProxy) QueueDepth() int { return len(p.forward) }
+
+func (p *ServiceProxy) ConnectionCount() int {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return len(p.ServiceConnections)
+}
+
 func (p *ServiceProxy) Run() {
 	defer close(p.done)
 	for {
@@ -274,9 +290,13 @@ func (p *ServiceProxy) Run() {
 }
 
 func (p *ServiceProxy) writeRoute(route routedMessage) {
+	started := time.Now()
 	packet, err := codec.EncodeMessage(route.msg)
 	if err == nil {
 		err = route.conn.AsyncWrite(packet, nil)
+	}
+	if err != nil {
+		p.Observe(route.msg, "proxy_write", "send_error", started)
 	}
 	lib.LogIfError(err, "ServiceProxy forward error")
 }
