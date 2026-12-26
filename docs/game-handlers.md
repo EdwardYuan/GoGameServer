@@ -33,6 +33,8 @@ Game 经 Proxy 发起认证。Login 返回内部签名票据，有效期 10 秒�
 
 客户端拒绝码（4102）：`invalid_credentials` 表示凭证无效；`login_pending` 表示当前连接已有认证在处理；`auth_timeout` 表示超时；`auth_unavailable` 包括发现不可用、服务过载、票据无效等情况。
 
+认证完成后，Game 会检查[全局玩家归属](m8-ownership.md#当前实现)。`player_owned_elsewhere` 表示玩家归属另一台 Game，应从指向原 Game 的入口登录；`ownership_unavailable` 表示归属检查未能完成，可以在服务恢复后重试。同一 Game 内仍执行原有的会话接管。
+
 ## 玩家存档（M6.3）
 
 旧配置和示例默认关闭存档。启用时修改已有配置段：

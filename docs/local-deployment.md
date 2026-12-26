@@ -65,6 +65,14 @@ etcdctl user grant-role game_1 ggs-game-1
 
 Gate 同样需要自己的注册键和前缀读取权限；Proxy、Login、DB 只需要读写各自的注册键。默认本地脚本保留无需凭证的回环 etcd，供开发和回归使用。
 
+Game 还需要读写共享的玩家归属前缀，其他角色不需要：
+
+```sh
+etcdctl role grant-permission ggs-game-1 readwrite player-owners/ --prefix
+```
+
+同一部署的所有 Game 必须使用同一套 etcd 数据，并使用不同的实例编号。玩家归属不会随租约过期清除，迁移或备份时应保留 `player-owners/`。部署全局归属时，先停止旧版 Game，再启动已包含归属检查的实例；不能混用仍可绕过检查的旧版本。
+
 ## Proxy 内部链路 mTLS
 
 在 Proxy、Gate、Game、Login 和 DB 进程分别设置 `GGS_PROXY_TLS=mtls`、`GGS_PROXY_TLS_CA_FILE`、`GGS_PROXY_TLS_CERT_FILE` 和 `GGS_PROXY_TLS_KEY_FILE`。文件使用 PEM 格式。为内部链路使用专用 CA，为每个实例签发独立证书和私钥：

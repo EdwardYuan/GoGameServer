@@ -26,10 +26,11 @@ type loginAttempt struct {
 }
 
 type loginResult struct {
-	loaded  *game.Profile
-	attempt *loginAttempt
-	player  string
-	err     error
+	loaded             *game.Profile
+	attempt            *loginAttempt
+	player             string
+	err                error
+	ownershipRejection *sessionpb.Rejection
 }
 
 func (s *playerSessions) cancelLogin(conn connectionID) {
@@ -63,6 +64,16 @@ func (gs *GameServer) beginLogin(conn connectionID, credential string, seq int32
 		defer func() { <-s.slots }()
 		player, err := s.verify(ctx, credential)
 		result := &loginResult{attempt: a, player: player, err: err}
+		// 用认证返回的玩家 ID 声明归属，完成前不加载存档或创建会话。
+		if gs.ownership != nil && err == nil && player != "" && len(player) <= 128 {
+			owned, err := gs.ownership.Claim(ctx, player)
+			if err != nil {
+				slog.Warn("玩家归属检查失败", "request", requestID, "error", err)
+				result.ownershipRejection = &sessionpb.Rejection{Code: "ownership_unavailable"}
+			} else if !owned {
+				result.ownershipRejection = &sessionpb.Rejection{Code: "player_owned_elsewhere"}
+			}
+		}
 		// 与断线事件共用先进先出队列，已处理的断线会使迟到结果失效。
 		select {
 		case gs.recvChan <- proxyRequest{login: result}:
@@ -81,6 +92,8 @@ func (gs *GameServer) finishLogin(result *loginResult) error {
 	expired := !time.Now().Before(deadline) || a.ctx.Err() != nil || errors.Is(result.err, context.DeadlineExceeded)
 	var response proto.Message
 	switch {
+	case result.ownershipRejection != nil:
+		response = result.ownershipRejection
 	case result.loaded != nil:
 		if expired || result.err != nil {
 			slog.Warn("登录加载存档失败", "player", result.player, "request", a.requestID, "timeout", expired, "error", result.err)

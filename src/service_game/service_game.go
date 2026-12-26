@@ -36,6 +36,7 @@ type GameServer struct {
 	stopOnce     sync.Once
 	admission    sync.Mutex
 	registration *service_common.Registration
+	ownership    *service_common.PlayerOwnership
 }
 
 type proxyRequest struct {
@@ -110,6 +111,12 @@ func (gs *GameServer) Start() (err error) {
 	if err = gs.configureStorage(); err != nil {
 		return err
 	}
+	if gs.sessions != nil {
+		gs.ownership, err = service_common.OpenPlayerOwnership(config.EtcdUrl, gs.Name)
+		if err != nil {
+			return fmt.Errorf("启动玩家归属客户端: %w", err)
+		}
+	}
 	if gs.loginService != nil || gs.store != nil {
 		gs.rpc.observer = gs.ServerCommon
 		if err = gs.rpc.start(gs.Name, config.EtcdUrl, gs.proxy.Send); err != nil {
@@ -141,6 +148,9 @@ func (gs *GameServer) Stop() {
 			<-gs.done
 		}
 		gs.authWorkers.Wait()
+		if gs.ownership != nil {
+			lib.LogIfError(gs.ownership.Close(), "关闭玩家归属客户端")
+		}
 		gs.rpc.directory.Stop()
 		// 停止受理并等待认证协程后，不会再有生产者向业务队列写入。
 		for len(gs.recvChan) != 0 {
