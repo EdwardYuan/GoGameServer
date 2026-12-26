@@ -29,6 +29,7 @@ type Server struct {
 	queue        chan authJob
 	workers      sync.WaitGroup
 	stop         sync.Once
+	admission    sync.Mutex
 }
 
 type authJob struct {
@@ -94,10 +95,17 @@ func (s *Server) Start() (err error) {
 func (s *Server) Stop() {
 	s.stop.Do(func() {
 		s.ServerCommon.Stop()
+		s.admission.Lock()
+		close(s.queue)
+		s.admission.Unlock()
 		s.registration.Stop()
-		s.link.Stop()
 		s.workers.Wait()
+		s.link.FlushAndStop()
 	})
+}
+
+func (s *Server) Ready() bool {
+	return !s.Draining() && s.registration.Current() && s.link.Ready()
 }
 
 func (s *Server) receive(msg *pb.ProtoInternal, send func([]byte) error) {
@@ -105,6 +113,12 @@ func (s *Server) receive(msg *pb.ProtoInternal, send func([]byte) error) {
 		return
 	}
 	job := authJob{msg, send}
+	s.admission.Lock()
+	defer s.admission.Unlock()
+	if s.Draining() {
+		job.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
+		return
+	}
 	select {
 	case s.queue <- job:
 	default:
@@ -113,22 +127,17 @@ func (s *Server) receive(msg *pb.ProtoInternal, send func([]byte) error) {
 }
 
 func (s *Server) Run() {
-	for {
-		select {
-		case <-s.CloseChan:
-			return
-		case job := <-s.queue:
-			if job.msg.AdmissionExpired() {
-				job.reply(pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED, nil)
-				continue
-			}
-			data, err := s.issue(job.msg, time.Now())
-			if err != nil {
-				job.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
-				continue
-			}
-			job.reply(pb.RouteStatus_ROUTE_OK, data)
+	for job := range s.queue {
+		if job.msg.AdmissionExpired() {
+			job.reply(pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED, nil)
+			continue
 		}
+		data, err := s.issue(job.msg, time.Now())
+		if err != nil {
+			job.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
+			continue
+		}
+		job.reply(pb.RouteStatus_ROUTE_OK, data)
 	}
 }
 

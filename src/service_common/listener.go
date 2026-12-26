@@ -2,6 +2,7 @@ package service_common
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	gnet "github.com/panjf2000/gnet/v2"
@@ -11,23 +12,30 @@ import (
 type Listener struct {
 	engine gnet.Engine
 	done   <-chan error
+	ready  atomic.Bool
 }
 
 type listenerEvents struct {
 	gnet.EventHandler
-	ready chan gnet.Engine
+	ready  chan gnet.Engine
+	active *atomic.Bool
 }
 
 func (e listenerEvents) OnBoot(engine gnet.Engine) gnet.Action {
+	e.active.Store(true)
 	e.ready <- engine
 	return gnet.None
 }
+
+func (l *Listener) Ready() bool { return l.ready.Load() }
 
 func (l *Listener) Start(events gnet.EventHandler, addr string, options ...gnet.Option) error {
 	ready := make(chan gnet.Engine, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- gnet.Run(listenerEvents{EventHandler: events, ready: ready}, addr, options...)
+		err := gnet.Run(listenerEvents{EventHandler: events, ready: ready, active: &l.ready}, addr, options...)
+		l.ready.Store(false)
+		done <- err
 	}()
 	select {
 	case l.engine = <-ready:

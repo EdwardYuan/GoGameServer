@@ -23,6 +23,10 @@ import (
 
 // StartServer 按现有 CLI 格式启动服务，并在前台等待退出信号。
 func StartServer(ctx context.Context, args []string) error {
+	return StartServerWithHealth(ctx, args, "")
+}
+
+func StartServerWithHealth(ctx context.Context, args []string, healthAddr string) error {
 	if len(args) != 3 || args[0] != "run" {
 		return fmt.Errorf("用法: GoGameServer run <服务类型> <实例编号>")
 	}
@@ -35,7 +39,10 @@ func StartServer(ctx context.Context, args []string) error {
 	defer stop()
 	serviceName := fmt.Sprintf(serviceType+"_%d", serviceIdx)
 	// 初始化全局变量
-	var Svr service_common.Service
+	var Svr interface {
+		service_common.Service
+		Ready() bool
+	}
 	// 初始化全局变量
 	global.Init(serviceName)
 	// 获取本地IP地址
@@ -64,10 +71,16 @@ func StartServer(ctx context.Context, args []string) error {
 	default:
 		return fmt.Errorf("未知服务类型: %s", serviceType)
 	}
+	probe, err := startProbe(ctx, healthAddr, Svr.Ready)
+	if err != nil {
+		return err
+	}
+	defer probe.stop()
 	defer Svr.Stop()
 	if err := Svr.Start(); err != nil {
 		return fmt.Errorf("启动 %s: %w", serviceName, err)
 	}
+	probe.started.Store(true)
 	fmt.Printf("%s service %s started\n", global.ProjectName, serviceName)
 	<-ctx.Done()
 	return nil

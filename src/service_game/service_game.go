@@ -34,6 +34,7 @@ type GameServer struct {
 	done            chan struct{}
 
 	stopOnce     sync.Once
+	admission    sync.Mutex
 	registration *service_common.Registration
 }
 
@@ -63,9 +64,17 @@ func NewGameServer(_name string, id int) *GameServer {
 }
 
 func (gs *GameServer) enqueue(msg *pb.ProtoInternal, send func([]byte) error) {
+	gs.admission.Lock()
+	if gs.Draining() {
+		gs.admission.Unlock()
+		gs.rejectDuringDrain(msg, send)
+		return
+	}
 	select {
 	case gs.recvChan <- proxyRequest{msg: msg, send: send}:
+		gs.admission.Unlock()
 	default:
+		gs.admission.Unlock()
 		if msg.Cmd == pb.InternalProxyToGame {
 			if msg.RequestId != 0 {
 				lib.LogIfError(sendRouteFailure(msg, pb.RouteStatus_ROUTE_OVERLOADED, send), "Game overload response")
@@ -73,6 +82,12 @@ func (gs *GameServer) enqueue(msg *pb.ProtoInternal, send func([]byte) error) {
 			}
 			lib.LogIfError(closeClient(connectionID{msg.Src, msg.SessionId}, send), "Game overload close client")
 		}
+	}
+}
+
+func (gs *GameServer) rejectDuringDrain(msg *pb.ProtoInternal, send func([]byte) error) {
+	if msg != nil && msg.Cmd == pb.InternalProxyToGame && msg.RequestId != 0 {
+		lib.LogIfError(sendRouteFailure(msg, pb.RouteStatus_ROUTE_UNAVAILABLE, send), "Game 停机拒绝请求")
 	}
 }
 
@@ -116,7 +131,9 @@ func (gs *GameServer) Start() (err error) {
 
 func (gs *GameServer) Stop() {
 	gs.stopOnce.Do(func() {
+		gs.admission.Lock()
 		gs.ServerCommon.Stop()
+		gs.admission.Unlock()
 		gs.cancel()
 		gs.registration.Stop()
 		if gs.done != nil {
@@ -124,12 +141,20 @@ func (gs *GameServer) Stop() {
 		}
 		gs.authWorkers.Wait()
 		gs.rpc.directory.Stop()
-		gs.proxy.Stop()
+		// 停止受理并等待认证协程后，不会再有生产者向业务队列写入。
 		for len(gs.recvChan) != 0 {
-			<-gs.recvChan
+			request := <-gs.recvChan
+			gs.rejectDuringDrain(request.msg, request.send)
 		}
+		gs.proxy.FlushAndStop()
 		lib.SugarLogger.Info("Service ", gs.Name, " Stopped.")
 	})
+}
+
+func (gs *GameServer) Ready() bool {
+	return !gs.Draining() && gs.registration.Current() && gs.proxy.Ready() &&
+		(gs.loginService == nil || gs.rpc.directory.Candidate("login", gs.loginService.target) != "") &&
+		(gs.store == nil || gs.rpc.directory.Candidate("dbserver", config.StorageTarget) != "")
 }
 
 // Run 处理 ProxyLink 投递的业务消息。
@@ -140,8 +165,10 @@ func (gs *GameServer) Run() {
 	if gs.sessions != nil {
 		defer func() {
 			gs.drainProfiles()
-			for conn := range gs.sessions.pending {
+			for conn, attempt := range gs.sessions.pending {
 				gs.sessions.cancelLogin(conn)
+				reply := &sessionpb.Rejection{Code: "auth_unavailable"}
+				lib.LogIfError(sendClientMessage(conn, attempt.seq, reply, attempt.requestID, attempt.send), "Game 停机取消登录")
 			}
 			for _, session := range gs.sessions.players {
 				gs.sessions.expire(session)
@@ -163,6 +190,10 @@ func (gs *GameServer) Run() {
 				gs.sessions.sweep(now)
 			}
 		case request := <-gs.recvChan:
+			if gs.Draining() {
+				gs.rejectDuringDrain(request.msg, request.send)
+				return
+			}
 			if request.login != nil {
 				lib.LogIfError(gs.finishLogin(request.login), "Game 提交认证结果失败")
 				continue

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"GoGameServer/src/lib"
@@ -27,8 +28,12 @@ type Registration struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	// 由启动路径拥有，之后仅由 run 独占使用。
-	lease clientv3.LeaseID
+	lease   clientv3.LeaseID
+	current atomic.Bool
 }
+
+// Current 表示仍在收到有效租约确认，供就绪探针读取。
+func (r *Registration) Current() bool { return r != nil && r.current.Load() }
 
 // RegisterService 等待独占注册完成及其首次 lease 确认。
 func RegisterService(endpoint string, info ServerInfo) (*Registration, error) {
@@ -54,6 +59,7 @@ func RegisterService(endpoint string, info ServerInfo) (*Registration, error) {
 		return nil, fmt.Errorf("注册 %s: %w", r.key, err)
 	}
 	lib.SugarLogger.Infof("etcd registered %s", r.key)
+	r.current.Store(true)
 	go r.run(ctx, replies, stopStream)
 	return r, nil
 }
@@ -146,6 +152,7 @@ func (r *Registration) run(ctx context.Context, replies <-chan *clientv3.LeaseKe
 	defer r.close()
 	for {
 		err := waitForLease(ctx, replies)
+		r.current.Store(false)
 		stopStream()
 		if ctx.Err() != nil {
 			return
@@ -163,6 +170,7 @@ func (r *Registration) run(ctx context.Context, replies <-chan *clientv3.LeaseKe
 			replies, stopStream, err = r.connect(request, ctx)
 			cancel()
 			if err == nil {
+				r.current.Store(true)
 				lib.SugarLogger.Infof("etcd registration recovered for %s", r.key)
 				break
 			}

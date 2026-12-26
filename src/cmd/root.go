@@ -30,6 +30,7 @@ import (
 
 var cfgFile string
 var cpuprofile string
+var healthAddr string
 
 // rootCmd 表示在没有子命令时被调用的基础命令
 var rootCmd = &cobra.Command{
@@ -56,7 +57,7 @@ to quickly create a Cobra application.`,
 			pprof.StartCPUProfile(f)
 			defer pprof.StopCPUProfile()
 		}
-		return run.StartServer(cmd.Context(), args)
+		return run.StartServerWithHealth(cmd.Context(), args, healthAddr)
 	},
 }
 
@@ -75,6 +76,7 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "config/config.toml", "配置文件路径")
 
 	rootCmd.PersistentFlags().StringVar(&cpuprofile, "cpuprofile", "gogameserver.prof", "--cpuprofile=string")
+	rootCmd.PersistentFlags().StringVar(&healthAddr, "health-addr", "", "HTTP 探针监听地址（默认关闭）")
 	viper.BindPFlag("cpuprofile", rootCmd.PersistentFlags().Lookup("cpuprofile"))
 	// Cobra 还支持仅在直接调用该命令时才运行的本地标志。
 	rootCmd.Flags().BoolP("toggle", "t", false, "Help message for toggle")

@@ -32,3 +32,19 @@ export PATH="$(go env GOPATH)/bin:$PATH" # 设置了 GOBIN 时改用该目录
 服务启动失败时，脚本会回收已启动的进程，并输出对应日志路径。如果停止超时，进程记录会被保留，可以根据日志排查后再次运行 `stop`。脚本生成的令牌和签名密钥仅供本机测试；当前 TCP 未启用 TLS。
 
 手动运行时仍可使用 `./scripts/build.sh` 和原示例 `bin/config/config.toml`。各角色共用 `GoGameServer --config <配置路径> --cpuprofile= run <角色> <实例编号>`，DB 相对路径以 DB 进程工作目录为准。
+
+## 存活、就绪与停机（M7.2）
+
+本地部署可用 `GGS_HEALTH_BASE_PORT=9201 ./scripts/local-stack.sh start` 开启 HTTP 探针。Proxy、Login、DB、Game、Gate 依次使用回环端口 9201–9205。手动启动时，为每个实例指定独立的 `--health-addr 127.0.0.1:<端口>`；默认关闭。探针不需要凭证，建议绑定回环或管理网络。
+
+```sh
+curl -i http://127.0.0.1:9205/livez
+curl -i http://127.0.0.1:9205/readyz
+```
+
+- `GET /livez`：HTTP 探针仍可响应时返回 200。依赖中断或停机摘流期间也可以存活。
+- `GET /readyz`：启动未完成、停机中，或当前依赖条件不满足时返回 503。各服务要求有效的 etcd 租约确认；Proxy 和 Gate 要求本地监听器运行；Gate、Game、Login 和 DB 还要求 Proxy 握手连接有效。Gate 要求当前目录能选出目标 Game；Game 要求已启用的 Login、DB 目标在当前目录中。目录候选并不证明目标当前可达，单次请求仍以 Proxy 的路由结果为准。
+
+`SIGTERM` 或 `SIGINT` 触发摘流：就绪立即变为 503，服务停止受理新业务并撤销 etcd 注册。仅探针状态变化不会中断现有玩法，例如发现过期时，已绑定的 Gate 连接仍可继续访问可达的 Game。
+
+按 Gate → Game → DB/Login → Proxy → etcd 停止。Gate 拒绝新连接，向已有连接的新请求返回 `game_unavailable`，给先前已转发请求保留约 2.25 秒回复窗口。Game 取消未完成的登录、拒绝未进入业务处理的请求，并继续收集已受理的存档结果；DB 限时排空队列，Login 完成已入队认证。回复写出是尽力而为，连接断开时仍应按 [存档协议](game-handlers.md#玩家存档m63) 核对未确认写入。

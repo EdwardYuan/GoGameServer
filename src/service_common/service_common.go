@@ -5,6 +5,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/viper"
@@ -23,7 +24,11 @@ type ServerCommon struct {
 	CloseChan chan int
 	SvrTick   *time.Ticker
 	closeOnce sync.Once
+	draining  atomic.Bool
 }
+
+// Draining 表示服务已开始停止受理新请求。
+func (s *ServerCommon) Draining() bool { return s.draining.Load() }
 
 // NewServerCommon 创建并初始化一个 ServerCommon 实例
 // 参数:
@@ -71,6 +76,7 @@ func (s *ServerCommon) InitCommon(configPath string) error {
 // 该方法确保服务器的ticker被停止，并且只执行一次停止操作
 // 使用sync.Once保证即使多次调用Stop方法也只会执行一次实际的停止逻辑
 func (s *ServerCommon) Stop() {
+	s.draining.Store(true)
 	s.closeOnce.Do(func() {
 		if s.SvrTick != nil {
 			s.SvrTick.Stop()

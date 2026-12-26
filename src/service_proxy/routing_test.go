@@ -36,10 +36,8 @@ func TestProxyRouting(t *testing.T) {
 	logger := lib.SugarLogger
 	lib.SugarLogger = zap.NewNop().Sugar()
 	t.Cleanup(func() { lib.SugarLogger = logger })
-	p := &ServiceProxy{
-		ServiceConnections: make(map[string]gnet.Conn),
-		forward:            make(chan routedMessage, 1),
-	}
+	p := NewServiceProxy("proxy_1", 1)
+	p.forward = make(chan routedMessage, 1)
 	game, gate := new(routingConn), new(routingConn)
 	feed := func(c *routingConn, messages ...*pb.ProtoInternal) gnet.Action {
 		t.Helper()

@@ -11,6 +11,7 @@ import (
 	gamepb "GoGameServer/src/game/pb"
 	"GoGameServer/src/pb"
 	"GoGameServer/src/protocol"
+	"GoGameServer/src/service_common"
 	"GoGameServer/src/service_game/sessionpb"
 	"google.golang.org/protobuf/proto"
 )
@@ -123,7 +124,7 @@ func TestSessionReplacementAndExpiry(t *testing.T) {
 }
 
 func TestGameQueueFullClosesOnlySource(t *testing.T) {
-	gs := &GameServer{recvChan: make(chan proxyRequest, 1)}
+	gs := &GameServer{ServerCommon: service_common.NewServerCommon("game_1", 1), recvChan: make(chan proxyRequest, 1)}
 	first := &pb.ProtoInternal{Cmd: pb.InternalProxyToGame, Src: "gate_1", SessionId: 1}
 	overflow := &pb.ProtoInternal{Cmd: pb.InternalProxyToGame, Src: "gate_2", SessionId: 2}
 	gs.enqueue(first, nil)
@@ -142,7 +143,7 @@ func TestGameQueueFullClosesOnlySource(t *testing.T) {
 }
 
 func TestGameRejectsBeforeAdmission(t *testing.T) {
-	gs := &GameServer{recvChan: make(chan proxyRequest, 1)}
+	gs := &GameServer{ServerCommon: service_common.NewServerCommon("game_1", 1), recvChan: make(chan proxyRequest, 1)}
 	request := &pb.ProtoInternal{
 		Cmd: pb.InternalProxyToGame, Src: "gate_1", Dst: "game_7", SessionId: 2,
 		RequestId: 3, ClientSeq: 4, DeadlineUnixMilli: time.Now().Add(-time.Second).UnixMilli(),

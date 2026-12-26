@@ -58,7 +58,7 @@ stop_stack() {
     role="${roles[i]}"
     if running "$role"; then
       kill -TERM "$pid" 2>/dev/null || true
-      deadline=$((SECONDS + 10))
+      deadline=$((SECONDS + 15))
       while running "$role" && ((SECONDS < deadline)); do sleep 0.1; done
       if running "$role"; then
         echo "$role 停止超时，保留进程记录：$state/$role.pid" >&2
@@ -101,7 +101,7 @@ wait_for() {
 }
 
 start_stack() {
-  local role port client peer proxy gate
+  local role port client peer proxy gate health_base offset
   for role in "${roles[@]}"; do
     if running "$role"; then fail "$role 已在运行，请使用 restart 或 stop"; fi
   done
@@ -110,8 +110,21 @@ start_stack() {
   peer="${GGS_ETCD_PEER_PORT:-2360}"
   proxy="${GGS_PROXY_PORT:-9100}"
   gate="${GGS_GATE_PORT:-8890}"
+  health_base="${GGS_HEALTH_BASE_PORT:-0}"
+  local -a ports=("$client" "$peer" "$proxy" "$gate")
+  local -A health_ports=()
+  if [[ $health_base != 0 ]]; then
+    [[ $health_base =~ ^[1-9][0-9]{0,4}$ ]] && ((health_base <= 65531)) || fail "无效探针起始端口：$health_base"
+    offset=0
+    for role in proxy login dbserver game gate; do
+      port=$((health_base + offset))
+      health_ports[$role]="$port"
+      ports+=("$port")
+      offset=$((offset + 1))
+    done
+  fi
   local -A used_ports=()
-  for port in "$client" "$peer" "$proxy" "$gate"; do
+  for port in "${ports[@]}"; do
     [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && ((port <= 65535)) || fail "无效端口：$port"
     [[ ! ${used_ports[$port]+used} ]] || fail "端口重复：$port"
     used_ports[$port]=1
@@ -156,13 +169,17 @@ EOF
     --listen-peer-urls "http://127.0.0.1:$peer" --initial-advertise-peer-urls "http://127.0.0.1:$peer" \
     --initial-cluster "local=http://127.0.0.1:$peer"
   wait_for etcd etcd_ready "$client"
-  local -a service=("$state/GoGameServer" --config "$state/config.toml" --cpuprofile= run)
+  local -a service
   for role in proxy login dbserver game gate; do
+    service=("$state/GoGameServer" --config "$state/config.toml" --cpuprofile=)
+    if [[ ${health_ports[$role]+enabled} ]]; then
+      service+=(--health-addr "127.0.0.1:${health_ports[$role]}")
+    fi
     if [[ $role == login ]]; then
       GGS_LOGIN_SEED="${credentials[1]}" GGS_LOGIN_ACCOUNTS="${credentials[2]}" \
-        launch "$role" "${service[@]}" "$role" 1
+        launch "$role" "${service[@]}" run "$role" 1
     else
-      launch "$role" "${service[@]}" "$role" 1
+      launch "$role" "${service[@]}" run "$role" 1
     fi
     wait_for "$role" grep -Fq "GoGameServer service ${role}_1 started" "logs/$role.log"
   done

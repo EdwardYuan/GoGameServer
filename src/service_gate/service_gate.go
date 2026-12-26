@@ -100,7 +100,7 @@ func (s *ServiceGate) Start() (err error) {
 func (s *ServiceGate) OnOpen(c gnet.Conn) ([]byte, gnet.Action) {
 	s.sessionsMu.Lock()
 	defer s.sessionsMu.Unlock()
-	if len(s.sessions) >= lib.MaxOnlineClientCount {
+	if s.Draining() || len(s.sessions) >= lib.MaxOnlineClientCount {
 		return nil, gnet.Close
 	}
 	id := s.nextSession.Add(1)
@@ -193,6 +193,10 @@ func (s *ServiceGate) forwardRequest(client *clientConnection, id uint64, data [
 	if err != nil {
 		return nil
 	}
+	if s.Draining() {
+		client.reject(header.Seq, "game_unavailable")
+		return nil
+	}
 	target := client.game.Load()
 	newRoute := target == nil
 	if newRoute {
@@ -226,11 +230,23 @@ func (s *ServiceGate) forwardRequest(client *clientConnection, id uint64, data [
 func (s *ServiceGate) Stop() {
 	s.stopOnce.Do(func() {
 		s.ServerCommon.Stop()
-		s.directory.Stop()
+		s.sessionsMu.RLock()
+		hasClients := len(s.sessions) != 0
+		s.sessionsMu.RUnlock()
+		// 保留已连接客户端的回复通道，给已转发工作一个有限的完成窗口。
+		deadline := time.Now().Add(2250 * time.Millisecond)
 		s.registration.Stop()
+		if hasClients {
+			time.Sleep(time.Until(deadline))
+		}
 		lib.LogIfError(s.listener.Stop(), "ServiceGate stop listener")
-		s.proxy.Stop()
+		s.directory.Stop()
+		s.proxy.FlushAndStop()
 	})
+}
+
+func (s *ServiceGate) Ready() bool {
+	return !s.Draining() && s.listener.Ready() && s.registration.Current() && s.proxy.Ready() && s.gameCandidate() != ""
 }
 
 func (s *ServiceGate) Run() {

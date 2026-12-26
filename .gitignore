@@ -31,3 +31,4 @@ players.db
 docs/design/
 /.local-stack/
 src/run/m7_1_e2e_test.go
+src/run/m7_2_e2e_test.go

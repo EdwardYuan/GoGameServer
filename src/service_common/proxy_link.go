@@ -45,7 +45,46 @@ type ProxyLink struct {
 type proxySession struct {
 	conn      net.Conn
 	stopClose func() bool
-	out       chan []byte
+	out       chan proxyWrite
+}
+
+type proxyWrite struct {
+	packet  []byte
+	flushed chan struct{}
+}
+
+func (l *ProxyLink) Ready() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.active != nil && l.ctx.Err() == nil
+}
+
+// flush 等待此前入队的数据写入当前连接，不能证明对端已处理。
+func (l *ProxyLink) flush(ctx context.Context) {
+	l.mu.Lock()
+	session := l.active
+	l.mu.Unlock()
+	if session == nil {
+		return
+	}
+	flushed := make(chan struct{})
+	select {
+	case session.out <- proxyWrite{flushed: flushed}:
+	case <-ctx.Done():
+		return
+	}
+	select {
+	case <-flushed:
+	case <-ctx.Done():
+	}
+}
+
+// FlushAndStop 为停机回复保留短暂的写出时间。
+func (l *ProxyLink) FlushAndStop() {
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	l.flush(ctx)
+	cancel()
+	l.Stop()
 }
 
 func NewProxyLink(name string, receive func(*pb.ProtoInternal, func([]byte) error)) *ProxyLink {
@@ -99,7 +138,7 @@ func (l *ProxyLink) send(session *proxySession, packet []byte) error {
 		return ErrProxyUnavailable
 	}
 	select {
-	case l.active.out <- packet:
+	case l.active.out <- proxyWrite{packet: packet}:
 		return nil
 	default:
 		return ErrProxyQueueFull
@@ -115,7 +154,7 @@ func (l *ProxyLink) connect(addr string) (*proxySession, error) {
 		return nil, err
 	}
 	session := &proxySession{
-		conn: conn, out: make(chan []byte, l.queueSize),
+		conn: conn, out: make(chan proxyWrite, l.queueSize),
 		stopClose: context.AfterFunc(l.ctx, func() { _ = conn.Close() }),
 	}
 	if err := l.handshake(conn); err != nil {
@@ -276,7 +315,11 @@ func (l *ProxyLink) write(session *proxySession, pong <-chan uint64, readDone <-
 			timer.Reset(l.timeout)
 			timeout = timer.C
 		case packet := <-session.out:
-			if err := write(packet); err != nil {
+			if packet.flushed != nil {
+				close(packet.flushed)
+				continue
+			}
+			if err := write(packet.packet); err != nil {
 				return err
 			}
 		}

@@ -20,6 +20,7 @@ type ServiceProxy struct {
 	// ServiceConnections 将 game_1、gate_1 等服务名映射到通过 InternalProxySync 握手绑定的连接。
 	ServiceConnections map[string]gnet.Conn
 	forward            chan routedMessage
+	done               chan struct{}
 	mu                 sync.RWMutex
 	stopOnce           sync.Once
 	listener           service_common.Listener
@@ -63,6 +64,7 @@ func (p *ServiceProxy) Start() (err error) {
 	if p.registration, err = service_common.RegisterService(config.EtcdUrl, info); err != nil {
 		return err
 	}
+	p.done = make(chan struct{})
 	go p.Run()
 	return nil
 }
@@ -93,7 +95,7 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
 	name, _ := c.Context().(string)
 	if msg.Cmd == pb.InternalProxySync {
 		role := serviceTypeFromName(msg.Dst)
-		if name != "" || (role != "gate" && role != "game" && role != "login" && role != "dbserver") {
+		if p.Draining() || name != "" || (role != "gate" && role != "game" && role != "login" && role != "dbserver") {
 			return gnet.Close
 		}
 		// 先写入握手确认，再发布绑定，防止其他连接转发的业务帧抢在确认之前。
@@ -172,10 +174,21 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
 		lib.SugarLogger.Warnf("ServiceProxy target not connected: %s", msg.Dst)
 		return gnet.None
 	}
+	// 停机与入队使用同一把锁，确保排空后没有新的转发帧进入队列。
+	p.mu.RLock()
+	if p.Draining() {
+		p.mu.RUnlock()
+		if correlated {
+			return rejectRoute(c, msg, pb.RouteStatus_ROUTE_UNAVAILABLE)
+		}
+		return gnet.None
+	}
 	select {
 	case p.forward <- routedMessage{conn: dst, msg: msg}:
+		p.mu.RUnlock()
 		return gnet.None
 	default:
+		p.mu.RUnlock()
 		if correlated {
 			return rejectRoute(c, msg, pb.RouteStatus_ROUTE_OVERLOADED)
 		}
@@ -226,26 +239,46 @@ func (p *ServiceProxy) OnClose(c gnet.Conn, _ error) gnet.Action {
 
 func (p *ServiceProxy) Stop() {
 	p.stopOnce.Do(func() {
+		p.mu.Lock()
 		p.ServerCommon.Stop()
+		p.mu.Unlock()
 		p.registration.Stop()
+		if p.done != nil {
+			<-p.done
+		}
 		lib.LogIfError(p.listener.Stop(), "ServiceProxy stop listener")
 	})
 }
 
+func (p *ServiceProxy) Ready() bool {
+	return !p.Draining() && p.listener.Ready() && p.registration.Current()
+}
+
 func (p *ServiceProxy) Run() {
+	defer close(p.done)
 	for {
 		select {
 		case route := <-p.forward:
-			packet, err := codec.EncodeMessage(route.msg)
-			if err == nil {
-				err = route.conn.AsyncWrite(packet, nil)
-			}
-			lib.LogIfError(err, "ServiceProxy forward error")
+			p.writeRoute(route)
 		case <-p.CloseChan:
-			p.Stop()
-			return
+			for {
+				select {
+				case route := <-p.forward:
+					p.writeRoute(route)
+				default:
+					return
+				}
+			}
 		}
 	}
+}
+
+func (p *ServiceProxy) writeRoute(route routedMessage) {
+	packet, err := codec.EncodeMessage(route.msg)
+	if err == nil {
+		err = route.conn.AsyncWrite(packet, nil)
+	}
+	lib.LogIfError(err, "ServiceProxy forward error")
 }
 
 func (p *ServiceProxy) LoadConfig(path string) error {

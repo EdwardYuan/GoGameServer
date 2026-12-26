@@ -90,7 +90,7 @@ func (gs *GameServer) finishProfile(j *profileJob) {
 		}
 		reply = &sessionpb.Profile{Name: j.result.Name, Revision: j.result.Revision}
 	}
-	if gs.ctx.Err() == nil && gs.sessions.connected[j.conn] == j.session {
+	if gs.sessions.connected[j.conn] == j.session {
 		lib.LogIfError(sendClientMessage(j.conn, j.seq, reply, j.requestID, j.send), "发送存档结果失败")
 	}
 }

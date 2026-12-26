@@ -22,7 +22,6 @@ type ServiceDB struct {
 	link         *service_common.ProxyLink
 	registration *service_common.Registration
 	mu           sync.Mutex
-	stopping     bool
 	queue        chan dbJob
 	done         chan struct{}
 	stopOnce     sync.Once
@@ -71,7 +70,6 @@ func (s *ServiceDB) Stop() {
 	s.stopOnce.Do(func() {
 		s.ServerCommon.Stop()
 		s.mu.Lock()
-		s.stopping = true
 		close(s.queue)
 		s.mu.Unlock()
 		s.registration.Stop()
@@ -82,8 +80,12 @@ func (s *ServiceDB) Stop() {
 				lib.SugarLogger.Errorf("DB 停机排空超时 instance=%s path=%s queued=%d", s.Name, config.DBPath, len(s.queue))
 			}
 		}
-		s.link.Stop()
+		s.link.FlushAndStop()
 	})
+}
+
+func (s *ServiceDB) Ready() bool {
+	return !s.Draining() && s.registration.Current() && s.link.Ready()
 }
 
 func (s *ServiceDB) receive(msg *pb.ProtoInternal, send func([]byte) error) {
@@ -93,7 +95,7 @@ func (s *ServiceDB) receive(msg *pb.ProtoInternal, send func([]byte) error) {
 	j := dbJob{msg, send}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.stopping {
+	if s.Draining() {
 		j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
 		return
 	}
