@@ -3,6 +3,7 @@ package service_proxy
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"GoGameServer/src/codec"
 	"GoGameServer/src/lib"
@@ -18,9 +19,10 @@ type routingConn struct {
 	out bytes.Buffer
 }
 
-func (c *routingConn) Context() any         { return c.ctx }
-func (c *routingConn) SetContext(v any)     { c.ctx = v }
-func (c *routingConn) InboundBuffered() int { return len(c.in) }
+func (c *routingConn) Context() any          { return c.ctx }
+func (c *routingConn) SetContext(v any)      { c.ctx = v }
+func (c *routingConn) InboundBuffered() int  { return len(c.in) }
+func (c *routingConn) OutboundBuffered() int { return c.out.Len() }
 func (c *routingConn) Peek(n int) ([]byte, error) {
 	if n > len(c.in) {
 		return nil, codec.ErrIncompletePacket
@@ -111,4 +113,40 @@ func TestProxyRouting(t *testing.T) {
 	if feed(game, reply) != gnet.None || len(p.forward) != 0 {
 		t.Fatal("Proxy must not forward replies to a disconnected destination")
 	}
+
+	caller := new(routingConn)
+	feed(caller, syncMsg("gate_2"))
+	checkControl(caller, pb.InternalProxySyncAck, "gate_2", 0)
+	request.RequestId, request.ClientSeq = 123, 9
+	request.DeadlineUnixMilli = time.Now().Add(time.Minute).UnixMilli()
+	checkFailure := func(status pb.RouteStatus) {
+		t.Helper()
+		body, err := codec.ReadFrameBody(&caller.out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := &pb.ProtoInternal{}
+		if err := codec.Unmarshal(body, msg); err != nil || msg.Cmd != pb.InternalRouteFailure ||
+			msg.Status != status || msg.Src != request.Dst || msg.Dst != "gate_2" ||
+			msg.SessionId != 42 || msg.RequestId != 123 || msg.ClientSeq != 9 {
+			t.Fatalf("unexpected route failure: %v (%v)", msg, err)
+		}
+	}
+	p.OnClose(game, nil)
+	if feed(caller, request) != gnet.None || len(p.forward) != 0 {
+		t.Fatal("unreachable target must not consume queue capacity or close the Gate")
+	}
+	checkFailure(pb.RouteStatus_ROUTE_UNAVAILABLE)
+	game = new(routingConn)
+	feed(game, syncMsg("game_1"))
+	if feed(caller, request, request) != gnet.None {
+		t.Fatal("correlated overload must not close the Gate")
+	}
+	checkFailure(pb.RouteStatus_ROUTE_OVERLOADED)
+	check(game, pb.InternalProxyToGame, "gate_2", "game_1")
+	request.DeadlineUnixMilli = time.Now().Add(-time.Second).UnixMilli()
+	if feed(caller, request) != gnet.None || len(p.forward) != 0 {
+		t.Fatal("expired request was forwarded or closed the Gate")
+	}
+	checkFailure(pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED)
 }

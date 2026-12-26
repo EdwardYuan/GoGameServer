@@ -3,6 +3,7 @@ package service_gate
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"GoGameServer/src/codec"
 	"GoGameServer/src/pb"
@@ -49,11 +50,15 @@ func TestGateClosesSlowClient(t *testing.T) {
 			slow, other := &testConn{deferWrites: tc.pending}, new(testConn)
 			s.OnOpen(slow)
 			s.OnOpen(other)
+			game := "game_7"
+			for _, conn := range []*testConn{slow, other} {
+				s.sessions[conn.ctx.(uint64)].game.Store(&game)
+			}
 			if !tc.pending {
 				slow.buffered = maxClientOutput
 			}
 			reply := &pb.ProtoInternal{
-				Cmd: pb.InternalProxyToGate, Dst: s.Name, SessionId: slow.ctx.(uint64),
+				Cmd: pb.InternalProxyToGate, Src: game, Dst: s.Name, SessionId: slow.ctx.(uint64),
 				Data: make([]byte, protocol.MaxTCPMessageSize),
 			}
 			for range 3 {
@@ -73,6 +78,10 @@ func TestGateClosesSlowClient(t *testing.T) {
 
 func TestGateClientFramingAndSessionRouting(t *testing.T) {
 	s := NewServiceGate("gate_1", 1)
+	const game = "game_7"
+	s.directory.Store(&service_common.DiscoverySnapshot{
+		Current: true, Services: map[string]service_common.ServerInfo{game: {Type: "game"}},
+	})
 	toProxy := make(chan []byte, 2)
 	send := func(packet []byte) error { toProxy <- packet; return nil }
 	a, b := new(testConn), new(testConn)
@@ -102,7 +111,8 @@ func TestGateClientFramingAndSessionRouting(t *testing.T) {
 			if err := codec.Unmarshal(body, msg); err != nil {
 				t.Fatal(err)
 			}
-			if msg.Cmd != pb.InternalGateToProxy || msg.Dst != demoGame ||
+			if msg.Cmd != pb.InternalGateToProxy || msg.Dst != game ||
+				msg.RequestId == 0 || msg.ClientSeq != 7 || msg.DeadlineUnixMilli <= time.Now().UnixMilli() ||
 				msg.SessionId != conn.ctx.(uint64) || !bytes.Equal(msg.Data, inner) {
 				t.Fatalf("unexpected outbound envelope: %v", msg)
 			}
@@ -110,16 +120,24 @@ func TestGateClientFramingAndSessionRouting(t *testing.T) {
 			t.Fatal("complete frame was not forwarded")
 		}
 	}
+	// 目录失去同步后暂停分配新路由，已分配路由的客户端仍使用原实例。
+	s.directory.Store(&service_common.DiscoverySnapshot{})
 	a.in = bytes.Clone(wire)
-	if s.OnTraffic(a) != gnet.None || len(a.in) != 0 {
-		t.Fatal("when Proxy is unavailable, Gate must consume the request and keep the client connected")
+	if s.forwardTraffic(a, send) != gnet.None || len(toProxy) != 1 {
+		t.Fatal("a stale cache must not interrupt an existing route")
 	}
+	<-toProxy
+	a.in = bytes.Clone(wire)
+	if s.OnTraffic(a) != gnet.None || len(a.in) != 0 || len(a.out) != 1 {
+		t.Fatal("when Proxy is unavailable, Gate must reject the request and keep the client connected")
+	}
+	a.out = nil
 	a.in = bytes.Clone(wire)
 	if s.forwardTraffic(a, func([]byte) error { return service_common.ErrProxyQueueFull }) != gnet.Close {
 		t.Fatal("a full queue must close the source connection")
 	}
 	reply := &pb.ProtoInternal{
-		Cmd: pb.InternalProxyToGate, Dst: s.Name, SessionId: a.ctx.(uint64), Data: inner,
+		Cmd: pb.InternalProxyToGate, Src: game, Dst: s.Name, SessionId: a.ctx.(uint64), Data: inner,
 	}
 	s.handleMessage(reply)
 	if len(a.out) != 1 || !bytes.Equal(a.out[0], wire) || len(b.out) != 0 {
@@ -131,5 +149,28 @@ func TestGateClientFramingAndSessionRouting(t *testing.T) {
 	s.handleMessage(reply)
 	if len(a.out) != 1 || len(b.out) != 0 || len(c.out) != 0 {
 		t.Fatal("a late reply must not be delivered to any connection")
+	}
+}
+
+func TestGateGameCandidate(t *testing.T) {
+	s := NewServiceGate("gate_1", 1)
+	s.directory.Store(&service_common.DiscoverySnapshot{
+		Current: true,
+		Services: map[string]service_common.ServerInfo{
+			"game_7": {Type: "game"},
+			"game_8": {Type: "game"},
+			"gate_1": {Type: "gate"},
+		},
+	})
+	if target := s.gameCandidate(); target != "" {
+		t.Fatalf("ambiguous directory selected %q", target)
+	}
+	s.gameTarget = "game_8"
+	if target := s.gameCandidate(); target != s.gameTarget {
+		t.Fatalf("configured target selected %q", target)
+	}
+	s.gameTarget = "gate_1"
+	if target := s.gameCandidate(); target != "" {
+		t.Fatalf("non-Game registration selected %q", target)
 	}
 }

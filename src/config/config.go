@@ -8,6 +8,7 @@ var (
 	LoginGatePort     string
 	GameGateAddr      string
 	GameGatePort      string
+	GameGateTarget    string
 	MySqlUrl          string
 	EtcdUrl           string
 	DBServiceAddr     string

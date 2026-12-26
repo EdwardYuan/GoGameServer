@@ -43,39 +43,42 @@ var (
 //
 // 消息类型按固定头里的协议号从注册表解析，消息体用当前默认序列化
 // 形式反序列化。协议号未注册、头部不完整或反序列化失败都返回错误。
-func Decode(bs []byte) (msg *Message, err error) {
+func Decode(bs []byte) (*Message, error) {
+	header, offset, err := decodeHeader(bs)
+	if err != nil {
+		return nil, err
+	}
+	pm, ok := NewMessageByID(header.MsgID)
+	if !ok {
+		return nil, fmt.Errorf("message id %d not registered for decoding, see RegisterType", header.MsgID)
+	}
+	if err := Unmarshal(bs[offset:], pm); err != nil {
+		lib.SugarLogger.Warnf("Unmarshal failed for message id %d", header.MsgID)
+		return nil, err
+	}
+	return &Message{MsgID: header.MsgID, Seq: header.Seq, Body: pm}, nil
+}
+
+// DecodeHeader 读取客户端消息的固定头，不解码消息体。
+func DecodeHeader(bs []byte) (Header, error) {
+	header, _, err := decodeHeader(bs)
+	return header, err
+}
+
+func decodeHeader(bs []byte) (Header, int, error) {
 	totalLen := len(bs)
 	if totalLen < 2 {
-		err = ErrTooShort
-		return
+		return Header{}, 0, ErrTooShort
 	}
 	headerLen := int(binary.LittleEndian.Uint16(bs[:2]))
 	if headerLen < HeaderSize {
-		err = fmt.Errorf("header length %d is shorter than fixed header size %d", headerLen, HeaderSize)
-		return
+		return Header{}, 0, fmt.Errorf("header length %d is shorter than fixed header size %d", headerLen, HeaderSize)
 	}
 	if 2+headerLen > totalLen {
-		err = ErrHeaderLengthOverflow
-		return
+		return Header{}, 0, ErrHeaderLengthOverflow
 	}
 	// 固定头之后的扩展头字节目前未定义，整体跳过。
-	header := parseHeader(bs[2 : 2+HeaderSize])
-	bodySlice := bs[2+headerLen:]
-
-	pm, ok := NewMessageByID(header.MsgID)
-	if !ok {
-		err = fmt.Errorf("message id %d not registered for decoding, see RegisterType", header.MsgID)
-		return
-	}
-
-	// 消息体反序列化交给当前默认序列化形式处理，默认 protobuf。
-	if err = Unmarshal(bodySlice, pm); err != nil {
-		lib.SugarLogger.Warnf("Unmarshal failed for message id %d", header.MsgID)
-		return
-	}
-
-	msg = &Message{MsgID: header.MsgID, Seq: header.Seq, Body: pm}
-	return
+	return parseHeader(bs[2 : 2+HeaderSize]), 2 + headerLen, nil
 }
 
 // Encode 把 Message 编码为一帧完整客户端消息。

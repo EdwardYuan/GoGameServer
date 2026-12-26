@@ -99,6 +99,7 @@ func (s *ServerCommon) LoadConfig(path string) error {
 	config.LoginGatePort = viper.GetString("logingate.port")
 	config.GameGateAddr = viper.GetString("gamegate.addr")
 	config.GameGatePort = viper.GetString("gamegate.port")
+	config.GameGateTarget = strings.TrimSpace(viper.GetString("gamegate.target"))
 	config.DBServiceAddr = viper.GetString("dbserver.addr")
 	config.DBServicePort = viper.GetString("dbserver.port")
 	config.MySqlUrl = viper.GetString("mysql.addr")

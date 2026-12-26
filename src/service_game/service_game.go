@@ -55,6 +55,10 @@ func (gs *GameServer) enqueue(msg *pb.ProtoInternal, send func([]byte) error) {
 	case gs.recvChan <- proxyRequest{msg: msg, send: send}:
 	default:
 		if msg.Cmd == pb.InternalProxyToGame {
+			if msg.RequestId != 0 {
+				lib.LogIfError(sendRouteFailure(msg, pb.RouteStatus_ROUTE_OVERLOADED, send), "Game overload response")
+				return
+			}
 			lib.LogIfError(closeClient(connectionID{msg.Src, msg.SessionId}, send), "Game overload close client")
 		}
 	}
@@ -148,6 +152,9 @@ func (gs *GameServer) replyToClient(request *pb.ProtoInternal, send func([]byte)
 	if request.Src == "" {
 		return fmt.Errorf("client request has no source Gate")
 	}
+	if request.AdmissionExpired() {
+		return sendRouteFailure(request, pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED, send)
+	}
 	message, err := protocol.Decode(request.Data)
 	if err != nil {
 		return err
@@ -189,10 +196,18 @@ func (gs *GameServer) replyToClient(request *pb.ProtoInternal, send func([]byte)
 	if response == nil {
 		return nil
 	}
-	return sendClientMessage(conn, message.Seq, response, send)
+	return sendClientMessage(conn, message.Seq, response, request.RequestId, send)
 }
 
-func sendClientMessage(conn connectionID, seq int32, response proto.Message, send func([]byte) error) error {
+func sendRouteFailure(request *pb.ProtoInternal, status pb.RouteStatus, send func([]byte) error) error {
+	packet, err := codec.EncodeMessage(pb.RouteFailure(request, status))
+	if err != nil {
+		return err
+	}
+	return send(packet)
+}
+
+func sendClientMessage(conn connectionID, seq int32, response proto.Message, requestID uint64, send func([]byte) error) error {
 	if response == nil || !response.ProtoReflect().IsValid() {
 		return fmt.Errorf("invalid client response")
 	}
@@ -207,6 +222,7 @@ func sendClientMessage(conn connectionID, seq int32, response proto.Message, sen
 		Cmd:       pb.InternalGameToProxy,
 		Dst:       conn.gate,
 		SessionId: conn.id,
+		RequestId: requestID,
 		Data:      data,
 	})
 	if err != nil {

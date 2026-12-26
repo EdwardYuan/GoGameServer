@@ -18,8 +18,8 @@ const (
 	sessionIdle     = 5 * time.Minute
 )
 
-// VerifyIdentity resolves a credential to a stable, nonempty player ID.
-// Implementations must honor cancellation and must not call into the Game loop.
+// VerifyIdentity 根据凭证解析出稳定且非空的玩家 ID。
+// 实现必须响应上下文取消，且不得调用 Game 业务循环。
 type VerifyIdentity func(context.Context, string) (string, error)
 
 type connectionID struct {
@@ -45,8 +45,8 @@ type playerSessions struct {
 	revoked   map[connectionID]time.Time
 }
 
-// EnableSessions configures login and final cleanup before Start. onExpire runs
-// on the same serial business loop as PlayerHandler.
+// EnableSessions 在 Start 前配置登录和最终清理逻辑。
+// onExpire 与 PlayerHandler 在同一个串行业务循环中执行。
 func (gs *GameServer) EnableSessions(verify VerifyIdentity, onExpire func(string)) error {
 	if verify == nil || gs.sessions != nil {
 		return fmt.Errorf("session verifier missing or already configured")
@@ -60,8 +60,8 @@ func (gs *GameServer) EnableSessions(verify VerifyIdentity, onExpire func(string
 	return nil
 }
 
-// PlayerContext identifies the authenticated player, independent of the Gate
-// connection. Push sends to a currently bound player with sequence zero.
+// PlayerContext 标识已认证的玩家，与 Gate 连接无关。
+// Push 向当前已绑定连接的玩家发送消息，序列号为零。
 type PlayerContext struct {
 	PlayerID  string
 	SessionID uint64
@@ -70,7 +70,7 @@ type PlayerContext struct {
 	send      func([]byte) error
 }
 
-// LookupAgent includes players retained during the reconnect window.
+// LookupAgent 也能查到断线后仍处于重连窗口内的玩家。
 func (c PlayerContext) LookupAgent(playerID string) (*game.Agent, bool) {
 	return c.server.sessions.agents.GetAgent(playerID)
 }
@@ -80,7 +80,7 @@ func (c PlayerContext) Push(playerID string, message proto.Message) error {
 	if target == nil || target.conn == (connectionID{}) || !time.Now().Before(target.expires) {
 		return fmt.Errorf("player is offline")
 	}
-	return sendClientMessage(target.conn, 0, message, c.send)
+	return sendClientMessage(target.conn, 0, message, 0, c.send)
 }
 
 func (gs *GameServer) login(conn connectionID, request *sessionpb.Login, send func([]byte) error) proto.Message {
@@ -117,8 +117,7 @@ func (gs *GameServer) login(conn connectionID, request *sessionpb.Login, send fu
 		if len(sessions.revoked) >= lib.MaxOnlineClientCount {
 			return &sessionpb.Rejection{Code: "session_capacity"}
 		}
-		// Even if either control message is lost, the old Gate connection
-		// reaches its maximum age before its revocation can expire.
+		// 即使任一控制消息丢失，旧 Gate 连接也会在撤销记录过期前达到最长存活时间。
 		sessions.revoked[old] = now.Add(lib.MaxClientConnectionAge + 2*time.Minute)
 		delete(sessions.connected, old)
 		lib.LogIfError(closeClient(old, send), "Game close replaced client")

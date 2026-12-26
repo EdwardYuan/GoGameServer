@@ -1,5 +1,7 @@
 package pb
 
+import "time"
+
 type PbInternalCmd int32
 
 const (
@@ -16,4 +18,18 @@ const (
 	InternalProxyPong
 	InternalClientDisconnected
 	InternalCloseClient
+	InternalRouteFailure
 )
+
+// RouteFailure 构造业务处理开始前的请求拒绝响应。
+func RouteFailure(request *ProtoInternal, status RouteStatus) *ProtoInternal {
+	return &ProtoInternal{
+		Cmd: InternalRouteFailure, Dst: request.Src, Src: request.Dst,
+		SessionId: request.SessionId, RequestId: request.RequestId,
+		ClientSeq: request.ClientSeq, Status: status,
+	}
+}
+
+func (m *ProtoInternal) AdmissionExpired() bool {
+	return m.RequestId != 0 && time.Now().UnixMilli() >= m.DeadlineUnixMilli
+}

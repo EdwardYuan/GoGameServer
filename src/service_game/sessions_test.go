@@ -131,6 +131,36 @@ func TestGameQueueFullClosesOnlySource(t *testing.T) {
 	}
 }
 
+func TestGameRejectsBeforeAdmission(t *testing.T) {
+	gs := &GameServer{recvChan: make(chan proxyRequest, 1)}
+	request := &pb.ProtoInternal{
+		Cmd: pb.InternalProxyToGame, Src: "gate_1", Dst: "game_7", SessionId: 2,
+		RequestId: 3, ClientSeq: 4, DeadlineUnixMilli: time.Now().Add(-time.Second).UnixMilli(),
+	}
+	var failures []*pb.ProtoInternal
+	send := func(packet []byte) error {
+		failures = append(failures, decodeSessionPacket(t, packet))
+		return nil
+	}
+	gs.enqueue(request, send)
+	gs.enqueue(request, send)
+	work := <-gs.recvChan
+	if err := gs.replyToClient(work.msg, work.send); err != nil {
+		t.Fatal(err)
+	}
+	want := []pb.RouteStatus{pb.RouteStatus_ROUTE_OVERLOADED, pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED}
+	if len(failures) != len(want) {
+		t.Fatalf("failures = %v, want %v", failures, want)
+	}
+	for i, got := range failures {
+		if got.Cmd != pb.InternalRouteFailure || got.Status != want[i] ||
+			got.Dst != request.Src || got.SessionId != request.SessionId ||
+			got.RequestId != request.RequestId || got.ClientSeq != request.ClientSeq {
+			t.Fatalf("unexpected route failure: %v", got)
+		}
+	}
+}
+
 func decodeSessionPacket(t *testing.T, packet []byte) *pb.ProtoInternal {
 	t.Helper()
 	body, err := codec.ReadFrameBody(bytes.NewReader(packet))

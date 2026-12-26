@@ -130,7 +130,7 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
 		srcRole, dstRole, msg.Cmd = "game", "gate", pb.InternalProxyToGate
 	case pb.InternalClientDisconnected:
 		srcRole, dstRole = "gate", "game"
-	case pb.InternalCloseClient:
+	case pb.InternalCloseClient, pb.InternalRouteFailure:
 		srcRole, dstRole = "game", "gate"
 	default:
 		return gnet.Close
@@ -145,24 +145,50 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
 	if !active {
 		return gnet.Close
 	}
+	// 以当前有效连接绑定的服务名作为来源，不使用对端填写的 Src。
+	msg.Src = name
+	correlated := msg.Cmd == pb.InternalProxyToGame && msg.RequestId != 0
+	if correlated && msg.AdmissionExpired() {
+		return rejectRoute(c, msg, pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED)
+	}
 	if dst == nil {
+		if correlated {
+			return rejectRoute(c, msg, pb.RouteStatus_ROUTE_UNAVAILABLE)
+		}
 		lib.SugarLogger.Warnf("ServiceProxy target not connected: %s", msg.Dst)
 		return gnet.None
 	}
-	// 以当前有效连接绑定的服务名作为来源，不使用对端填写的 Src。
-	msg.Src = name
 	select {
 	case p.forward <- routedMessage{conn: dst, msg: msg}:
 		return gnet.None
 	default:
+		if correlated {
+			return rejectRoute(c, msg, pb.RouteStatus_ROUTE_OVERLOADED)
+		}
 		lib.SugarLogger.Warnf("ServiceProxy queue full; closing %s", name)
 		return gnet.Close
 	}
 }
 
+func rejectRoute(c gnet.Conn, request *pb.ProtoInternal, status pb.RouteStatus) gnet.Action {
+	// 对端停止读取时，限制待发送的拒绝响应，避免缓冲区无限增长。
+	if c.OutboundBuffered() >= lib.MaxReceiveBufCap {
+		return gnet.Close
+	}
+	if err := writeProxyMessage(c, pb.RouteFailure(request, status)); err != nil {
+		lib.LogIfError(err, "Proxy route failure response")
+		return gnet.Close
+	}
+	return gnet.None
+}
+
 // 在连接的事件循环中调用，保证写出顺序。
 func writeProxyControl(c gnet.Conn, cmd int32, dst string, seq uint64) error {
-	packet, err := codec.EncodeMessage(&pb.ProtoInternal{Cmd: cmd, Dst: dst, SessionId: seq})
+	return writeProxyMessage(c, &pb.ProtoInternal{Cmd: cmd, Dst: dst, SessionId: seq})
+}
+
+func writeProxyMessage(c gnet.Conn, msg *pb.ProtoInternal) error {
+	packet, err := codec.EncodeMessage(msg)
 	if err != nil {
 		return err
 	}

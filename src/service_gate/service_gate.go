@@ -14,31 +14,35 @@ import (
 	"GoGameServer/src/pb"
 	"GoGameServer/src/protocol"
 	"GoGameServer/src/service_common"
+	"GoGameServer/src/service_game/sessionpb"
 
 	gnet "github.com/panjf2000/gnet/v2"
 )
 
-// 只路由到示例 Game，客户端不能指定目标服务。
-const demoGame = "game_1"
-
 const maxClientOutput = 2 * (protocol.MaxTCPMessageSize + protocol.TCPPrefixSize)
+const requestAdmissionTimeout = 5 * time.Second
 
 type clientConnection struct {
 	conn    gnet.Conn
 	opened  time.Time
 	pending atomic.Int64
 	closing atomic.Bool
+	game    atomic.Pointer[string]
 }
 
 type ServiceGate struct {
 	*service_common.ServerCommon
-	proxy        *service_common.ProxyLink
-	nextSession  atomic.Uint64
-	sessionsMu   sync.RWMutex
-	sessions     map[uint64]*clientConnection
-	stopOnce     sync.Once
-	listener     service_common.Listener
-	registration *service_common.Registration
+	proxy         *service_common.ProxyLink
+	nextSession   atomic.Uint64
+	nextRequest   atomic.Uint64
+	directory     atomic.Pointer[service_common.DiscoverySnapshot]
+	gameTarget    string
+	stopDiscovery func()
+	sessionsMu    sync.RWMutex
+	sessions      map[uint64]*clientConnection
+	stopOnce      sync.Once
+	listener      service_common.Listener
+	registration  *service_common.Registration
 	*gnet.BuiltinEventEngine
 }
 
@@ -76,6 +80,10 @@ func (s *ServiceGate) Start() (err error) {
 	if err = s.proxy.Start(config.ProxyAddr); err != nil {
 		return err
 	}
+	s.gameTarget = config.GameGateTarget
+	if err = s.startDiscovery(config.EtcdUrl); err != nil {
+		return err
+	}
 	if err = s.listener.Start(s, "tcp://"+bind, gnet.WithMulticore(true),
 		gnet.WithSocketRecvBuffer(lib.MaxReceiveBufCap), gnet.WithSocketSendBuffer(64*1024),
 		gnet.WithTicker(true), gnet.WithLogger(lib.SugarLogger)); err != nil {
@@ -104,15 +112,23 @@ func (s *ServiceGate) OnOpen(c gnet.Conn) ([]byte, gnet.Action) {
 func (s *ServiceGate) OnClose(c gnet.Conn, _ error) gnet.Action {
 	if id, ok := c.Context().(uint64); ok {
 		s.sessionsMu.Lock()
+		client := s.sessions[id]
 		delete(s.sessions, id)
 		s.sessionsMu.Unlock()
+		if client == nil {
+			return gnet.None
+		}
+		game := client.game.Load()
+		if game == nil {
+			return gnet.None
+		}
 		packet, err := codec.EncodeMessage(&pb.ProtoInternal{
-			Cmd: pb.InternalClientDisconnected, Dst: demoGame, SessionId: id,
+			Cmd: pb.InternalClientDisconnected, Dst: *game, SessionId: id,
 		})
 		if err == nil {
 			err = s.proxy.Send(packet)
 		}
-		// Game also expires idle bindings if the notification cannot be delivered.
+		// 如果断线通知未送达，Game 仍会清理空闲超时的绑定。
 		if !errors.Is(err, service_common.ErrProxyUnavailable) {
 			lib.LogIfError(err, "Gate notify client disconnect")
 		}
@@ -138,6 +154,12 @@ func (s *ServiceGate) OnTraffic(c gnet.Conn) gnet.Action {
 
 func (s *ServiceGate) forwardTraffic(c gnet.Conn, send func([]byte) error) gnet.Action {
 	id := c.Context().(uint64)
+	s.sessionsMu.RLock()
+	client := s.sessions[id]
+	s.sessionsMu.RUnlock()
+	if client == nil {
+		return gnet.Close
+	}
 	for c.InboundBuffered() >= protocol.TCPPrefixSize {
 		prefix, err := c.Peek(protocol.TCPPrefixSize)
 		if err != nil {
@@ -155,29 +177,58 @@ func (s *ServiceGate) forwardTraffic(c gnet.Conn, send func([]byte) error) gnet.
 		if err != nil {
 			return gnet.Close
 		}
-		// 编码时复制消息体，避免写协程持有 gnet 的接收缓冲区。
-		packet, err := codec.EncodeMessage(&pb.ProtoInternal{
-			Cmd: pb.InternalGateToProxy, Dst: demoGame, SessionId: id,
-			Data: frame[protocol.TCPPrefixSize:],
-		})
-		if err != nil {
-			return gnet.Close
-		}
+		err = s.forwardRequest(client, id, frame[protocol.TCPPrefixSize:], send)
 		if _, err := c.Discard(size); err != nil {
 			return gnet.Close
 		}
-		if err := send(packet); errors.Is(err, service_common.ErrProxyQueueFull) {
-			// 队列满时关闭来源连接，避免阻塞事件循环。
+		if err != nil {
 			return gnet.Close
 		}
-		// Proxy 不可用时丢弃请求，不发送回包，也不关闭客户端连接。
 	}
 	return gnet.None
+}
+
+func (s *ServiceGate) forwardRequest(client *clientConnection, id uint64, data []byte, send func([]byte) error) error {
+	header, err := protocol.DecodeHeader(data)
+	if err != nil {
+		return nil
+	}
+	target := client.game.Load()
+	newRoute := target == nil
+	if newRoute {
+		candidate := s.gameCandidate()
+		if candidate == "" {
+			client.reject(header.Seq, "game_unavailable")
+			return nil
+		}
+		target = &candidate
+		client.game.Store(target)
+	}
+	packet, err := codec.EncodeMessage(&pb.ProtoInternal{
+		Cmd: pb.InternalGateToProxy, Dst: *target, SessionId: id, Data: data,
+		RequestId: s.nextRequest.Add(1), ClientSeq: header.Seq,
+		DeadlineUnixMilli: time.Now().Add(requestAdmissionTimeout).UnixMilli(),
+	})
+	if err != nil {
+		return err
+	}
+	err = send(packet)
+	if errors.Is(err, service_common.ErrProxyUnavailable) {
+		if newRoute {
+			client.game.Store(nil)
+		}
+		client.reject(header.Seq, "game_unavailable")
+		return nil
+	}
+	return err
 }
 
 func (s *ServiceGate) Stop() {
 	s.stopOnce.Do(func() {
 		s.ServerCommon.Stop()
+		if s.stopDiscovery != nil {
+			s.stopDiscovery()
+		}
 		s.registration.Stop()
 		lib.LogIfError(s.listener.Stop(), "ServiceGate stop listener")
 		s.proxy.Stop()
@@ -189,7 +240,7 @@ func (s *ServiceGate) Run() {
 }
 
 func (s *ServiceGate) handleMessage(msg *pb.ProtoInternal) {
-	if (msg.Cmd != pb.InternalProxyToGate && msg.Cmd != pb.InternalCloseClient) || msg.Dst != s.Name {
+	if msg.Dst != s.Name {
 		return
 	}
 	s.sessionsMu.RLock()
@@ -198,14 +249,42 @@ func (s *ServiceGate) handleMessage(msg *pb.ProtoInternal) {
 	if client == nil {
 		return
 	}
-	if msg.Cmd == pb.InternalCloseClient {
-		client.close()
+	target := client.game.Load()
+	if target == nil || *target != msg.Src {
 		return
 	}
+	switch msg.Cmd {
+	case pb.InternalCloseClient:
+		client.close()
+	case pb.InternalProxyToGate:
+		client.write(msg.Data)
+	case pb.InternalRouteFailure:
+		if msg.RequestId == 0 {
+			return
+		}
+		switch msg.Status {
+		case pb.RouteStatus_ROUTE_UNAVAILABLE:
+			client.reject(msg.ClientSeq, "game_unavailable")
+		case pb.RouteStatus_ROUTE_OVERLOADED:
+			client.reject(msg.ClientSeq, "game_overloaded")
+		case pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED:
+			client.reject(msg.ClientSeq, "game_deadline_exceeded")
+		}
+	}
+}
+
+func (client *clientConnection) reject(seq int32, code string) {
+	data, err := protocol.NewMessageProto(seq, &sessionpb.Rejection{Code: code}).Encode()
+	if err == nil {
+		client.write(data)
+	}
+}
+
+func (client *clientConnection) write(data []byte) {
 	if client.closing.Load() {
 		return
 	}
-	packet, err := protocol.EncodeTCPFrame(msg.Data)
+	packet, err := protocol.EncodeTCPFrame(data)
 	if err != nil {
 		return
 	}

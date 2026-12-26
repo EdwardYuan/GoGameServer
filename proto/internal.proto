@@ -9,6 +9,19 @@ message ProtoInternal {
     uint64 SessionId = 3;
     bytes Data = 4;
     string Src = 5;
+    // 请求 ID 由发送服务分配；零表示旧版帧或主动推送。
+    uint64 RequestId = 6;
+    // 接收方开始处理的最晚时间；超过该时间不会回滚已开始的处理。
+    int64 DeadlineUnixMilli = 7;
+    int32 ClientSeq = 8;
+    RouteStatus Status = 9;
+}
+
+enum RouteStatus {
+    ROUTE_OK = 0;
+    ROUTE_UNAVAILABLE = 1;
+    ROUTE_OVERLOADED = 2;
+    ROUTE_DEADLINE_EXCEEDED = 3;
 }
 
 message GateToProxy {
