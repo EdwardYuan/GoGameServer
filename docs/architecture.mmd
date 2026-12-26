@@ -1,0 +1,43 @@
+---
+id: 006e27be-bd84-4ef4-b866-27e3843f2470
+---
+flowchart LR
+    C["游戏客户端"]
+
+    subgraph ACCESS["接入层"]
+        G["Gate gate_1<br/>TCP 接入、连接绑定固定 Game"]
+    end
+
+    subgraph ROUTE["内部路由"]
+        P["Proxy proxy_1<br/>握手连接表 + 有界转发队列"]
+    end
+
+    subgraph SERVICE["业务与支撑服务"]
+        M["Game game_1<br/>业务循环：会话 / Agent / Player / 房间"]
+        L["Login login_1<br/>凭证校验与 Ed25519 票据"]
+        D["DB dbserver_1<br/>存储分发 / 事务 / 调用权限"]
+    end
+
+    subgraph STORE["持久化"]
+        MY[("MySQL 8.4<br/>默认 backend")]
+        BB[("bbolt players.db<br/>显式演示 backend")]
+    end
+
+    E[("etcd<br/>services/ 注册与发现<br/>player-owners/ 玩家归属")]
+
+    C <-->|"TCP：客户端协议帧"| G
+    G <-->|"GateToProxy / ProxyToGate"| P
+    P <-->|"ProxyToGame / GameToProxy"| M
+    P <-->|"AuthRequest / AuthResponse"| L
+    P <-->|"ProfileRequest / ProfileResponse<br/>含类型化 operation"| D
+
+    D -->|"默认或 backend=mysql"| MY
+    D -.->|"backend=bbolt"| BB
+
+    G -.->|"watch：选择 Game"| E
+    M -.->|"watch：选择 Login/DB；事务 Claim 归属"| E
+    G -.->|"租约注册"| E
+    P -.->|"租约注册"| E
+    M -.->|"租约注册"| E
+    L -.->|"租约注册"| E
+    D -.->|"租约注册"| E
