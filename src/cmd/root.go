@@ -44,6 +44,10 @@ to quickly create a Cobra application.`,
 	// 如果应用有关联的 action，
 	// 请取消下面这行的注释：
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// 显式指定的配置必须可读，避免部署时误用空配置启动。
+		if err := initConfig(); err != nil && cmd.Flags().Changed("config") {
+			return fmt.Errorf("读取配置 %q: %w", cfgFile, err)
+		}
 		if cpuprofile != "" {
 			f, err := os.Create(cpuprofile)
 			if err != nil {
@@ -68,9 +72,8 @@ func init() {
 	// 它们将对整个应用全局有效。
 
 	//rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.run.yaml)")
-	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "config/config.toml", "config file (default is $HOME/config.toml)")
+	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "config/config.toml", "配置文件路径")
 
-	cobra.OnInitialize(initConfig)
 	rootCmd.PersistentFlags().StringVar(&cpuprofile, "cpuprofile", "gogameserver.prof", "--cpuprofile=string")
 	viper.BindPFlag("cpuprofile", rootCmd.PersistentFlags().Lookup("cpuprofile"))
 	// Cobra 还支持仅在直接调用该命令时才运行的本地标志。
@@ -78,14 +81,16 @@ func init() {
 }
 
 // initConfig 读取配置文件，并在设置时读取环境变量。
-func initConfig() {
+func initConfig() error {
 	if cfgFile != "" {
 		// 使用标志指定的配置文件。
 		viper.SetConfigFile(cfgFile)
 	} else {
 		// 查找用户主目录。
 		home, err := homedir.Dir()
-		cobra.CheckErr(err)
+		if err != nil {
+			return err
+		}
 
 		// 在主目录中搜索名为 ".run" 的配置（不带扩展名）。
 		viper.AddConfigPath(home)
@@ -95,7 +100,9 @@ func initConfig() {
 	viper.AutomaticEnv() // 读取匹配的环境变量
 
 	// 如果找到配置文件，则读取它。
-	if err := viper.ReadInConfig(); err == nil {
-		fmt.Fprintln(os.Stderr, "Using config file:", viper.ConfigFileUsed())
+	if err := viper.ReadInConfig(); err != nil {
+		return err
 	}
+	fmt.Fprintln(os.Stderr, "Using config file:", viper.ConfigFileUsed())
+	return nil
 }

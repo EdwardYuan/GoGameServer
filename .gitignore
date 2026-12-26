@@ -29,3 +29,5 @@ src/run/m6_2_e2e_test.go
 src/run/m6_3_e2e_test.go
 players.db
 docs/design/
+/.local-stack/
+src/run/m7_1_e2e_test.go

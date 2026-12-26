@@ -2,16 +2,10 @@
 # GoGameServer
 a simple message driven game server in go.
 
-### Requirement
-
-* gnet
-* RabbitMQ
-* redis
-* etcd
 ### Build
 
-Generated protobuf files are kept locally. Install `protoc` and put `protoc-gen-go`
-on your `PATH`:
+Build with Go 1.26 or later. Generated protobuf files are kept locally.
+Install `protoc` and put `protoc-gen-go` on your `PATH`:
 
 ```sh
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
@@ -22,9 +16,16 @@ To generate the Go types without building the server, run
 `./scripts/gen-proto-go.sh` before `go test ./...`.
 
 ### Run
-* Linux
-* Mac
-* Windows
+
+Linux 本地完整环境（etcd、Proxy、Login、DB、Game、Gate）：
+
+```sh
+./scripts/local-stack.sh start
+./scripts/local-stack.sh credentials
+./scripts/local-stack.sh stop
+```
+
+依赖、端口、重启和排障说明见 [本地部署](docs/local-deployment.md)。
 
 ### JetBrains Open Source licenses
 

@@ -83,7 +83,8 @@ func (s *ServiceGate) Start() (err error) {
 	if err = s.directory.Start(config.EtcdUrl); err != nil {
 		return err
 	}
-	if err = s.listener.Start(s, "tcp://"+bind, gnet.WithMulticore(true),
+	// 已关闭连接仍可能处于 TIME_WAIT；允许 Gate 停机后立即重绑原端口。
+	if err = s.listener.Start(s, "tcp://"+bind, gnet.WithMulticore(true), gnet.WithReuseAddr(true),
 		gnet.WithSocketRecvBuffer(lib.MaxReceiveBufCap), gnet.WithSocketSendBuffer(64*1024),
 		gnet.WithTicker(true), gnet.WithLogger(lib.SugarLogger)); err != nil {
 		return err
