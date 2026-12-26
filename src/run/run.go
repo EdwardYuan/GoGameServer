@@ -54,7 +54,7 @@ func StartServer(ctx context.Context, args []string) error {
 		}
 		Svr = server
 	case "login":
-		Svr = service_login.NewLoginGate(serviceName, serviceIdx)
+		Svr = service_login.NewServer(serviceName, serviceIdx)
 	case "dbserver":
 		Svr = service_db.NewServiceDB(serviceName, serviceIdx)
 	case "gate":

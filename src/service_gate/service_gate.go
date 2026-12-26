@@ -32,17 +32,16 @@ type clientConnection struct {
 
 type ServiceGate struct {
 	*service_common.ServerCommon
-	proxy         *service_common.ProxyLink
-	nextSession   atomic.Uint64
-	nextRequest   atomic.Uint64
-	directory     atomic.Pointer[service_common.DiscoverySnapshot]
-	gameTarget    string
-	stopDiscovery func()
-	sessionsMu    sync.RWMutex
-	sessions      map[uint64]*clientConnection
-	stopOnce      sync.Once
-	listener      service_common.Listener
-	registration  *service_common.Registration
+	proxy        *service_common.ProxyLink
+	nextSession  atomic.Uint64
+	nextRequest  atomic.Uint64
+	directory    service_common.Directory
+	gameTarget   string
+	sessionsMu   sync.RWMutex
+	sessions     map[uint64]*clientConnection
+	stopOnce     sync.Once
+	listener     service_common.Listener
+	registration *service_common.Registration
 	*gnet.BuiltinEventEngine
 }
 
@@ -81,7 +80,7 @@ func (s *ServiceGate) Start() (err error) {
 		return err
 	}
 	s.gameTarget = config.GameGateTarget
-	if err = s.startDiscovery(config.EtcdUrl); err != nil {
+	if err = s.directory.Start(config.EtcdUrl); err != nil {
 		return err
 	}
 	if err = s.listener.Start(s, "tcp://"+bind, gnet.WithMulticore(true),
@@ -226,9 +225,7 @@ func (s *ServiceGate) forwardRequest(client *clientConnection, id uint64, data [
 func (s *ServiceGate) Stop() {
 	s.stopOnce.Do(func() {
 		s.ServerCommon.Stop()
-		if s.stopDiscovery != nil {
-			s.stopDiscovery()
-		}
+		s.directory.Stop()
 		s.registration.Stop()
 		lib.LogIfError(s.listener.Stop(), "ServiceGate stop listener")
 		s.proxy.Stop()

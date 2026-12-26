@@ -17,3 +17,18 @@ Gate 从 etcd 的本地发现目录选择 `[gamegate].target` 指定的 Game；�
 转发请求带 Gate 分配的 `RequestId`、客户端 `Seq` 和 5 秒准入截止时间（Unix 毫秒，依赖服务时钟一致）。Game 普通回复带回 `RequestId`；主动推送为零。Proxy 根据握手连接表判定可达性；Proxy 或 Game 在处理开始前明确拒绝时，Gate 用原 `Seq` 回复 `Rejection`（4102）。可能的路由错误码是 `game_unavailable`、`game_overloaded` 和 `game_deadline_exceeded`。
 
 Gate 发送队列耗尽仍会关闭来源客户端。框架不自动重试；显式路由拒绝表示请求未开始执行，链路中断或客户端等不到回复则无法判定请求是否已执行。此类未知结果下只重试具备幂等语义的操作。准入截止时间不会取消已执行的 handler。
+
+## 独立 Login 认证（M6.2）
+
+旧配置没有 `[auth]` 时沿用注入的验证器，示例配置显式使用 `mode="demo"`。Demo 接受固定凭证 `local-alice`、`local-bob`，仅用于本机测试。启用真实认证后即使 Login 故障也不会回退到 Demo。
+
+1. 在私有终端运行 `go run ./scripts/login-example`，一次生成两份客户端令牌、一对 Ed25519 密钥和对应配置。输出包含秘密，勿提交或写入共享日志。
+2. 用输出的 `[auth]` 替换 Game 配置中的对应段。默认目录中须有唯一 Login，可用 `target="login_8"` 指定实例。Game 只需要公钥。
+3. 启动 etcd、Proxy。仅在 Login 进程的环境中设置并导出 `GGS_LOGIN_SEED` 和 `GGS_LOGIN_ACCOUNTS`，然后运行 `GoGameServer run login 8`。再启动 Game、Gate。各服务使用同一 etcd 和 Proxy。旧 RabbitMQ 示例仍保留，CLI 的 `login` 已改用新服务。
+4. 客户端仍发 `Login`（4100），将对应的明文令牌填入 `credential`，使用非零 `Seq`。收到 `LoginResult`（4101）后再发受保护请求。断线重连或接管时重新认证。
+
+Login 在启动时读取 32 字节十六进制种子，以及 JSON 格式的 `玩家 ID → SHA-256(令牌原文) 的十六进制摘要`。令牌需为高熵随机字符串（32–512 字节），不接受人类密码作为配置方案。修改账号配置需重启 Login；已建立的 Game 会话按原生命周期保留。当前 TCP 链路未加密，服务握手也没有强身份认证，仅限受信任的隔离环境。
+
+Game 经 Proxy 发起认证。Login 返回内部签名票据，有效期 10 秒，绑定 Game 名和本次随机数；拒绝结果同样签名。Game 验证签名、目标、随机数和有效期后提交。每个 Game 最多并发 64 次认证，单次限时 2 秒。断线或被接管的连接无法再通过迟到的认证结果绑定会话。自定义 `VerifyIdentity` 必须支持并发和上下文取消，凭证无效时返回 `service_game.ErrInvalidCredentials`。
+
+客户端拒绝码（4102）：`invalid_credentials` 表示凭证无效；`login_pending` 表示当前连接已有认证在处理；`auth_timeout` 表示超时；`auth_unavailable` 包括发现不可用、服务过载、票据无效等情况。

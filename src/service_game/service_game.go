@@ -22,6 +22,8 @@ type GameServer struct {
 	recvChan       chan proxyRequest
 	clientHandlers clientHandlers
 	sessions       *playerSessions
+	loginService   *loginClient
+	authWorkers    sync.WaitGroup
 	ctx            context.Context
 	cancel         context.CancelFunc
 	done           chan struct{}
@@ -31,8 +33,9 @@ type GameServer struct {
 }
 
 type proxyRequest struct {
-	msg  *pb.ProtoInternal
-	send func([]byte) error
+	msg   *pb.ProtoInternal
+	send  func([]byte) error
+	login *loginResult
 }
 
 func NewGameServer(_name string, id int) *GameServer {
@@ -45,6 +48,12 @@ func NewGameServer(_name string, id int) *GameServer {
 		cancel:       cancel,
 	}
 	gs.proxy = service_common.NewProxyLink(gs.Name, func(msg *pb.ProtoInternal, send func([]byte) error) {
+		if msg.Cmd == pb.InternalAuthResponse || msg.Cmd == pb.InternalRouteFailure {
+			if gs.loginService != nil {
+				gs.loginService.receive(msg)
+			}
+			return
+		}
 		gs.enqueue(msg, send)
 	})
 	return gs
@@ -77,7 +86,10 @@ func (gs *GameServer) Start() (err error) {
 			gs.Stop()
 		}
 	}()
-	// Game 通过 Proxy 收发消息，不直连 Gate 或 DB。
+	if err = gs.configureLogin(); err != nil {
+		return err
+	}
+	// Game 通过 Proxy 收发消息，不直连 Gate、Login 或 DB。
 	if err = gs.proxy.Start(config.ProxyAddr); err != nil {
 		return err
 	}
@@ -98,6 +110,10 @@ func (gs *GameServer) Stop() {
 		if gs.done != nil {
 			<-gs.done
 		}
+		gs.authWorkers.Wait()
+		if gs.loginService != nil {
+			gs.loginService.directory.Stop()
+		}
 		gs.registration.Stop()
 		gs.proxy.Stop()
 		for len(gs.recvChan) != 0 {
@@ -114,6 +130,9 @@ func (gs *GameServer) Run() {
 	defer close(gs.done)
 	if gs.sessions != nil {
 		defer func() {
+			for conn := range gs.sessions.pending {
+				gs.sessions.cancelLogin(conn)
+			}
 			for _, session := range gs.sessions.players {
 				gs.sessions.expire(session)
 			}
@@ -132,6 +151,10 @@ func (gs *GameServer) Run() {
 				gs.sessions.sweep(now)
 			}
 		case request := <-gs.recvChan:
+			if request.login != nil {
+				lib.LogIfError(gs.finishLogin(request.login), "Game 提交认证结果失败")
+				continue
+			}
 			gs.onMessageReceived(request.msg, request.send)
 		}
 	}
@@ -167,7 +190,7 @@ func (gs *GameServer) replyToClient(request *pb.ProtoInternal, send func([]byte)
 		if message.Seq == 0 {
 			return fmt.Errorf("sequence zero is reserved for pushes")
 		}
-		response = gs.login(conn, message.Body.(*sessionpb.Login), send)
+		response = gs.beginLogin(conn, message.Body.(*sessionpb.Login).Credential, message.Seq, request.RequestId, send)
 	case handler.player != nil:
 		if message.Seq == 0 {
 			return fmt.Errorf("sequence zero is reserved for pushes")

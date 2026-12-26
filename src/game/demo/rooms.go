@@ -2,7 +2,6 @@ package demo
 
 import (
 	"context"
-	"fmt"
 	"slices"
 
 	gamepb "GoGameServer/src/game/pb"
@@ -16,8 +15,7 @@ type room struct {
 	state gamepb.RoomSnapshot
 }
 
-// Each room is owned by the Game business loop. Join, change, snapshots and
-// session expiry all run on that executor, including when two clients race.
+// 入房、变更、读取快照和会话过期均由 Game 业务循环串行执行。
 type rooms struct {
 	byID     map[string]*room
 	byPlayer map[string]*room
@@ -30,7 +28,7 @@ func verifyLocalPlayer(_ context.Context, credential string) (string, error) {
 	case "local-bob":
 		return "bob", nil
 	default:
-		return "", fmt.Errorf("unknown local credential")
+		return "", service_game.ErrInvalidCredentials
 	}
 }
 

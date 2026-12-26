@@ -16,7 +16,7 @@ import (
 )
 
 func TestSessionReplacementAndExpiry(t *testing.T) {
-	gs := &GameServer{ctx: context.Background()}
+	gs := &GameServer{ctx: context.Background(), recvChan: make(chan proxyRequest, 1)}
 	var expired []string
 	if err := gs.EnableSessions(func(_ context.Context, credential string) (string, error) {
 		return credential, nil
@@ -63,6 +63,16 @@ func TestSessionReplacementAndExpiry(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if result == nil && gs.sessions.pending[conn] != nil {
+			select {
+			case work := <-gs.recvChan:
+				if err := gs.finishLogin(work.login); err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("认证未按时完成")
+			}
 		}
 		return result
 	}

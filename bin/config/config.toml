@@ -11,6 +11,11 @@ addr="127.0.0.1"
 port="8890"
 # 可选：按实例名选择已注册的 Game。未配置时，目录中必须只有一个 Game。
 # target="game_7"
+[auth]
+# 本地示例使用 demo。接入独立 Login 时改为 login 并配置验签公钥。
+mode="demo"
+# target="login_1"
+# public_key="..."
 [dbserver]
 addr="127.0.0.1"
 port="8891"

@@ -19,6 +19,8 @@ const (
 	InternalClientDisconnected
 	InternalCloseClient
 	InternalRouteFailure
+	InternalAuthRequest
+	InternalAuthResponse
 )
 
 // RouteFailure 构造业务处理开始前的请求拒绝响应。

@@ -9,6 +9,9 @@ var (
 	GameGateAddr      string
 	GameGatePort      string
 	GameGateTarget    string
+	AuthMode          string
+	LoginTarget       string
+	LoginPublicKey    string
 	MySqlUrl          string
 	EtcdUrl           string
 	DBServiceAddr     string

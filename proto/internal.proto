@@ -24,6 +24,24 @@ enum RouteStatus {
     ROUTE_DEADLINE_EXCEEDED = 3;
 }
 
+message AuthRequest {
+    string credential = 1;
+    bytes nonce = 2;
+}
+
+message AuthClaims {
+    string game = 1;
+    bytes nonce = 2;
+    string player_id = 3;
+    int64 expires_unix_milli = 4;
+    bool denied = 5;
+}
+
+message AuthTicket {
+    bytes claims = 1;
+    bytes signature = 2;
+}
+
 message GateToProxy {
     int32 Cmd = 1;
     uint64 SessionId = 2;

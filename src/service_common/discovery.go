@@ -193,11 +193,14 @@ func decodeDiscoveryRecord(kv *mvccpb.KeyValue, name string, scoped bool) (*Serv
 		return nil, errors.New("service name does not match key")
 	}
 	switch info.Type {
-	case "game":
+	case "game", "login":
+		if suffix, ok := strings.CutPrefix(name, info.Type+"_"); !ok || suffix == "" {
+			return nil, errors.New("service name does not match routing role")
+		}
 		if info.Port == 0 {
 			return info, nil // 已注册，但不是拨号目标。
 		}
-		return nil, errors.New("game must not advertise a listening port")
+		return nil, fmt.Errorf("%s must not advertise a listening port", info.Type)
 	case "proxy", "gate":
 		if _, _, err := AdvertisedTCPAddress(net.JoinHostPort(info.IP, strconv.Itoa(int(info.Port)))); err != nil {
 			return nil, err
