@@ -33,7 +33,7 @@ export PATH="$(go env GOPATH)/bin:$PATH" # 设置了 GOBIN 时改用该目录
 
 手动运行时仍可使用 `./scripts/build.sh` 和原示例 `bin/config/config.toml`。各角色共用 `GoGameServer --config <配置路径> --cpuprofile= run <角色> <实例编号>`，DB 相对路径以 DB 进程工作目录为准。
 
-## 存活、就绪与停机（M7.2）
+## 存活、就绪与停机
 
 本地部署可用 `GGS_HEALTH_BASE_PORT=9201 ./scripts/local-stack.sh start` 开启 HTTP 探针。Proxy、Login、DB、Game、Gate 依次使用回环端口 9201–9205。手动启动时，为每个实例指定独立的 `--health-addr 127.0.0.1:<端口>`；默认关闭。探针不需要凭证，建议绑定回环或管理网络。
 
