@@ -9,19 +9,33 @@ import (
 	"GoGameServer/src/game"
 )
 
-func TestStore(t *testing.T) {
+func TestBboltStoreContract(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.db")
-	open := func() *Store {
-		s, err := Open(path)
+	testProfileStoreContract(t, func() (profileStore, error) {
+		return Open(path)
+	})
+}
+
+// open 每次连接同一份存档；首次调用前存档应为空。
+func testProfileStoreContract(t *testing.T, open func() (profileStore, error)) {
+	t.Helper()
+	openStore := func() profileStore {
+		t.Helper()
+		s, err := open()
 		if err != nil {
 			t.Fatal(err)
 		}
 		return s
 	}
 	ctx := t.Context()
-	s := open()
+	s := openStore()
+	if p, err := s.Load(ctx, "alice"); err != nil || p != (game.Profile{}) {
+		s.Close()
+		t.Fatal(p, err)
+	}
 	want := game.Profile{Name: "小红", Revision: 1}
 	if p, err := s.Save(ctx, "alice", 0, want.Name); err != nil || p != want {
+		s.Close()
 		t.Fatal(p, err)
 	}
 	if err := s.Close(); err != nil {
@@ -30,7 +44,7 @@ func TestStore(t *testing.T) {
 	if _, err := s.Save(ctx, "alice", 1, "失败"); err == nil {
 		t.Fatal("关闭后误报成功")
 	}
-	s = open()
+	s = openStore()
 	defer s.Close()
 	if p, err := s.Load(ctx, "alice"); err != nil || p != want {
 		t.Fatal(p, err)

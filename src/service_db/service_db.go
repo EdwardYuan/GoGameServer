@@ -18,7 +18,7 @@ import (
 // DB 只接受 Proxy 转来的 Game 请求。单个工作协程按接收顺序执行事务。
 type ServiceDB struct {
 	*service_common.ServerCommon
-	store        *Store
+	store        profileStore
 	link         *service_common.ProxyLink
 	registration *service_common.Registration
 	mu           sync.Mutex
@@ -28,9 +28,9 @@ type ServiceDB struct {
 }
 
 type dbJob struct {
-	msg  *pb.ProtoInternal
-	send func([]byte) error
-	server *service_common.ServerCommon
+	msg     *pb.ProtoInternal
+	send    func([]byte) error
+	server  *service_common.ServerCommon
 	started time.Time
 }
 
@@ -52,10 +52,7 @@ func (s *ServiceDB) Start() (err error) {
 	if err = codec.SetDefaultCodecScheme(codec.CodecSchemeProtobuf); err != nil {
 		return err
 	}
-	if config.DBPath == "" {
-		return errors.New("必须指定 dbserver.path")
-	}
-	if s.store, err = Open(config.DBPath); err != nil {
+	if s.store, err = openProfileStore(config.DBPath); err != nil {
 		return err
 	}
 	s.done = make(chan struct{})
@@ -66,6 +63,17 @@ func (s *ServiceDB) Start() (err error) {
 	info := service_common.NewServerInfo(int32(s.Id), s.Name, "dbserver", "", 0)
 	s.registration, err = service_common.RegisterService(config.EtcdUrl, info)
 	return err
+}
+
+func openProfileStore(path string) (profileStore, error) {
+	if path == "" {
+		return nil, errors.New("必须指定 dbserver.path")
+	}
+	store, err := Open(path)
+	if err != nil {
+		return nil, err
+	}
+	return store, nil
 }
 
 func (s *ServiceDB) Stop() {
@@ -112,7 +120,7 @@ func (s *ServiceDB) receive(msg *pb.ProtoInternal, send func([]byte) error) {
 
 func (s *ServiceDB) Run() {
 	defer close(s.done)
-	defer func() { lib.LogIfError(s.store.Close(), "关闭存档文件失败") }()
+	defer func() { lib.LogIfError(s.store.Close(), "关闭存档后端失败") }()
 	for j := range s.queue {
 		if j.msg.AdmissionExpired() {
 			j.reply(pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED, nil)
