@@ -193,7 +193,7 @@ func decodeDiscoveryRecord(kv *mvccpb.KeyValue, name string, scoped bool) (*Serv
 		return nil, errors.New("service name does not match key")
 	}
 	switch info.Type {
-	case "game", "login":
+	case "game", "login", "dbserver":
 		if suffix, ok := strings.CutPrefix(name, info.Type+"_"); !ok || suffix == "" {
 			return nil, errors.New("service name does not match routing role")
 		}

@@ -7,14 +7,10 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"sync"
-	"sync/atomic"
 	"time"
 
-	"GoGameServer/src/codec"
 	"GoGameServer/src/config"
 	"GoGameServer/src/pb"
-	"GoGameServer/src/service_common"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -27,15 +23,7 @@ var (
 type loginClient struct {
 	game, target string
 	key          ed25519.PublicKey
-	directory    service_common.Directory
-	send         func([]byte) error
-	next         atomic.Uint64
-	calls        sync.Map
-}
-
-type pendingCall struct {
-	login string
-	reply chan *pb.ProtoInternal
+	rpc          *serviceRPC
 }
 
 func (gs *GameServer) configureLogin() error {
@@ -58,33 +46,14 @@ func (gs *GameServer) configureLogin() error {
 	if err != nil || len(key) != ed25519.PublicKeySize {
 		return errors.New("auth.public_key 必须是 32 字节的十六进制公钥")
 	}
-	c := &loginClient{game: gs.Name, target: config.LoginTarget, key: key, send: gs.proxy.Send}
-	if err := c.directory.Start(config.EtcdUrl); err != nil {
-		return err
-	}
+	c := &loginClient{game: gs.Name, target: config.LoginTarget, key: key, rpc: &gs.rpc}
 	gs.loginService = c
 	gs.sessions.verify = c.verify
 	return nil
 }
 
-// receive 在网络读循环中只关联响应；验签由发起调用的协程完成。
-func (c *loginClient) receive(msg *pb.ProtoInternal) {
-	entry, ok := c.calls.Load(msg.RequestId)
-	if !ok {
-		return
-	}
-	call := entry.(*pendingCall)
-	if msg.Dst != c.game || msg.Src != call.login {
-		return
-	}
-	select {
-	case call.reply <- msg:
-	default:
-	}
-}
-
 func (c *loginClient) verify(ctx context.Context, credential string) (string, error) {
-	login := c.directory.Candidate("login", c.target)
+	login := c.rpc.directory.Candidate("login", c.target)
 	if login == "" {
 		return "", errAuthUnavailable
 	}
@@ -94,36 +63,13 @@ func (c *loginClient) verify(ctx context.Context, credential string) (string, er
 	if err != nil {
 		return "", err
 	}
-	id := c.next.Add(1)
-	deadline, ok := ctx.Deadline()
-	if !ok || ctx.Err() != nil {
-		return "", context.DeadlineExceeded
-	}
-	packet, err := codec.EncodeMessage(&pb.ProtoInternal{
-		Cmd: pb.InternalAuthRequest, Dst: login, RequestId: id, DeadlineUnixMilli: deadline.UnixMilli(), Data: data,
-	})
+	deadline, _ := ctx.Deadline()
+	data, err = c.rpc.call(ctx, login, pb.InternalAuthRequest, pb.InternalAuthResponse, data)
 	if err != nil {
 		return "", err
 	}
-	call := &pendingCall{login: login, reply: make(chan *pb.ProtoInternal, 1)}
-	c.calls.Store(id, call)
-	defer c.calls.Delete(id)
-	if err := c.send(packet); err != nil {
-		return "", err
-	}
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case reply := <-call.reply:
-		if reply.Status == pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED {
-			return "", context.DeadlineExceeded
-		}
-		if reply.Cmd != pb.InternalAuthResponse || reply.Status != pb.RouteStatus_ROUTE_OK {
-			return "", errAuthUnavailable
-		}
-		// 票据必须覆盖本次登录的整个提交窗口。
-		return c.checkTicket(reply.Data, nonce, deadline)
-	}
+	// 票据必须覆盖本次认证的整个提交窗口。
+	return c.checkTicket(data, nonce, deadline)
 }
 
 func (c *loginClient) checkTicket(data, nonce []byte, now time.Time) (string, error) {

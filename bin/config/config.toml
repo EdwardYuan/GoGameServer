@@ -16,7 +16,12 @@ port="8890"
 mode="demo"
 # target="login_1"
 # public_key="..."
+[storage]
+# 开启存档时改为 db，并指定唯一负责该存档文件的实例。
+mode="off"
+# target="dbserver_1"
 [dbserver]
+path="players.db"
 addr="127.0.0.1"
 port="8891"
 [mysql]

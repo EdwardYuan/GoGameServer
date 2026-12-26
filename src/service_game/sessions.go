@@ -55,6 +55,8 @@ func (gs *GameServer) EnableSessions(verify VerifyIdentity, onExpire func(string
 	if verify == nil || gs.sessions != nil {
 		return fmt.Errorf("session verifier missing or already configured")
 	}
+	gs.pendingProfiles = make(map[string]*profileJob)
+	gs.profileResults = make(chan *profileJob, 64)
 	gs.sessions = &playerSessions{
 		pending: make(map[connectionID]*loginAttempt), slots: make(chan struct{}, 64),
 		verify: verify, onExpire: onExpire,
@@ -107,11 +109,18 @@ func (gs *GameServer) bindPlayer(attempt *loginAttempt, player string) proto.Mes
 		session = nil
 	}
 	if session == nil {
+		if gs.store != nil && attempt.profile == nil {
+			return &sessionpb.Rejection{Code: "storage_busy"}
+		}
 		if len(sessions.players) >= lib.MaxOnlineClientCount {
 			return &sessionpb.Rejection{Code: "session_capacity"}
 		}
 		sessions.nextID++
 		session = &playerSession{id: sessions.nextID, player: player, agent: sessions.agents.CreateAgent(player)}
+		if attempt.profile != nil {
+			session.agent.Player().Name = attempt.profile.Name
+			session.agent.Player().Revision = attempt.profile.Revision
+		}
 		sessions.players[player] = session
 	} else if old := session.conn; old != (connectionID{}) && old != conn {
 		if len(sessions.revoked) >= lib.MaxOnlineClientCount {

@@ -8,6 +8,7 @@ import (
 
 	"GoGameServer/src/codec"
 	"GoGameServer/src/config"
+	"GoGameServer/src/game"
 	"GoGameServer/src/lib"
 	"GoGameServer/src/pb"
 	"GoGameServer/src/protocol"
@@ -18,15 +19,19 @@ import (
 
 type GameServer struct {
 	*service_common.ServerCommon
-	proxy          *service_common.ProxyLink
-	recvChan       chan proxyRequest
-	clientHandlers clientHandlers
-	sessions       *playerSessions
-	loginService   *loginClient
-	authWorkers    sync.WaitGroup
-	ctx            context.Context
-	cancel         context.CancelFunc
-	done           chan struct{}
+	proxy           *service_common.ProxyLink
+	recvChan        chan proxyRequest
+	clientHandlers  clientHandlers
+	sessions        *playerSessions
+	loginService    *loginClient
+	rpc             serviceRPC
+	store           game.PlayerStore
+	pendingProfiles map[string]*profileJob
+	profileResults  chan *profileJob
+	authWorkers     sync.WaitGroup
+	ctx             context.Context
+	cancel          context.CancelFunc
+	done            chan struct{}
 
 	stopOnce     sync.Once
 	registration *service_common.Registration
@@ -48,10 +53,8 @@ func NewGameServer(_name string, id int) *GameServer {
 		cancel:       cancel,
 	}
 	gs.proxy = service_common.NewProxyLink(gs.Name, func(msg *pb.ProtoInternal, send func([]byte) error) {
-		if msg.Cmd == pb.InternalAuthResponse || msg.Cmd == pb.InternalRouteFailure {
-			if gs.loginService != nil {
-				gs.loginService.receive(msg)
-			}
+		if msg.Cmd == pb.InternalAuthResponse || msg.Cmd == pb.InternalProfileResponse || msg.Cmd == pb.InternalRouteFailure {
+			gs.rpc.receive(msg)
 			return
 		}
 		gs.enqueue(msg, send)
@@ -89,6 +92,14 @@ func (gs *GameServer) Start() (err error) {
 	if err = gs.configureLogin(); err != nil {
 		return err
 	}
+	if err = gs.configureStorage(); err != nil {
+		return err
+	}
+	if gs.loginService != nil || gs.store != nil {
+		if err = gs.rpc.start(gs.Name, config.EtcdUrl, gs.proxy.Send); err != nil {
+			return err
+		}
+	}
 	// Game 通过 Proxy 收发消息，不直连 Gate、Login 或 DB。
 	if err = gs.proxy.Start(config.ProxyAddr); err != nil {
 		return err
@@ -107,14 +118,12 @@ func (gs *GameServer) Stop() {
 	gs.stopOnce.Do(func() {
 		gs.ServerCommon.Stop()
 		gs.cancel()
+		gs.registration.Stop()
 		if gs.done != nil {
 			<-gs.done
 		}
 		gs.authWorkers.Wait()
-		if gs.loginService != nil {
-			gs.loginService.directory.Stop()
-		}
-		gs.registration.Stop()
+		gs.rpc.directory.Stop()
 		gs.proxy.Stop()
 		for len(gs.recvChan) != 0 {
 			<-gs.recvChan
@@ -130,6 +139,7 @@ func (gs *GameServer) Run() {
 	defer close(gs.done)
 	if gs.sessions != nil {
 		defer func() {
+			gs.drainProfiles()
 			for conn := range gs.sessions.pending {
 				gs.sessions.cancelLogin(conn)
 			}
@@ -146,6 +156,8 @@ func (gs *GameServer) Run() {
 		select {
 		case <-gs.CloseChan:
 			return
+		case job := <-gs.profileResults:
+			gs.finishProfile(job)
 		case now := <-tick.C:
 			if gs.sessions != nil {
 				gs.sessions.sweep(now)
@@ -191,7 +203,7 @@ func (gs *GameServer) replyToClient(request *pb.ProtoInternal, send func([]byte)
 			return fmt.Errorf("sequence zero is reserved for pushes")
 		}
 		response = gs.beginLogin(conn, message.Body.(*sessionpb.Login).Credential, message.Seq, request.RequestId, send)
-	case handler.player != nil:
+	case handler.player != nil || message.MsgID == sessionpb.MsgIDGetProfile || message.MsgID == sessionpb.MsgIDSetName:
 		if message.Seq == 0 {
 			return fmt.Errorf("sequence zero is reserved for pushes")
 		}
@@ -204,9 +216,13 @@ func (gs *GameServer) replyToClient(request *pb.ProtoInternal, send func([]byte)
 			response = &sessionpb.Rejection{Code: "login_required"}
 		} else {
 			session.expires = now.Add(sessionIdle)
-			response, err = handler.player(PlayerContext{
-				PlayerID: session.player, SessionID: session.id, Agent: session.agent, server: gs, send: send,
-			}, message.Body)
+			if handler.player == nil {
+				response = gs.beginProfile(session, message.Body, message.Seq, request.RequestId, send)
+			} else {
+				response, err = handler.player(PlayerContext{
+					PlayerID: session.player, SessionID: session.id, Agent: session.agent, server: gs, send: send,
+				}, message.Body)
+			}
 		}
 	case handler.public != nil:
 		response, err = handler.public(message.Body)

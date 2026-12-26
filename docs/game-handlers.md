@@ -32,3 +32,36 @@ Login 在启动时读取 32 字节十六进制种子，以及 JSON 格式的 `�
 Game 经 Proxy 发起认证。Login 返回内部签名票据，有效期 10 秒，绑定 Game 名和本次随机数；拒绝结果同样签名。Game 验证签名、目标、随机数和有效期后提交。每个 Game 最多并发 64 次认证，单次限时 2 秒。断线或被接管的连接无法再通过迟到的认证结果绑定会话。自定义 `VerifyIdentity` 必须支持并发和上下文取消，凭证无效时返回 `service_game.ErrInvalidCredentials`。
 
 客户端拒绝码（4102）：`invalid_credentials` 表示凭证无效；`login_pending` 表示当前连接已有认证在处理；`auth_timeout` 表示超时；`auth_unavailable` 包括发现不可用、服务过载、票据无效等情况。
+
+## 玩家存档（M6.3）
+
+旧配置和示例默认关闭存档。启用时修改已有配置段：
+
+```toml
+[storage]
+mode = "db"
+target = "dbserver_1"
+
+[dbserver]
+path = "/var/lib/gogameserver/players.db"
+```
+
+预先创建可写的父目录。相对路径以 DB 进程的工作目录为准；文件不存在时会创建新库。每次启动应指向同一持久卷上的同一文件。Demo 和正式账号应使用不同数据库，避免相同玩家 ID 访问同一存档。
+
+启动 etcd、Proxy 后运行 `GoGameServer run dbserver 1`，再启动所需的 Login、Game 和 Gate。DB 独占 bbolt 文件，初始化 `profiles.v1` 后通过 Proxy 握手及 etcd 注册。旧 `dbserver.addr`、`dbserver.port` 和 `mysql.addr` 不参与读写。Game 只访问指定实例，目标失联或服务目录过期时不切换存档库。
+
+`game.PlayerStore` 以认证得到的玩家 ID 为主键。首次绑定前异步加载昵称和版本，加载失败不创建会话；未完成时受保护请求返回 `login_required`。有效会话重连或接管仍复用原 Agent 和 Player。房间、连接、会话和可选的数字角色编号不写入存档。直接修改 `Player.Name` 只影响内存。
+
+客户端在 `LoginResult` 后使用非零序列号发送以下消息：
+
+| 消息 | 说明 |
+| --- | --- |
+| `GetProfile`（4103） | 从 DB 读取当前存档。新玩家的昵称为空，版本为 0。 |
+| `SetName`（4104） | 发送 `expected_revision` 和 `name`。昵称允许 1–24 个 Unicode 码点，禁止首尾空白和控制字符。 |
+| `Profile`（4105） | 读写成功时返回 `name`、`revision`。写入在 DB 同步提交后才更新内存并回复。 |
+
+例如，第一次提交 `{expected_revision: 0, name: "小红"}` 返回版本 1。重复发送相同内容仍返回版本 1。若已提交后续修改，旧请求返回 `profile_conflict`，不会覆盖新值。版本检查和修改在同一个事务中执行。超时或链路中断时，写入可能已提交；可重发原版本和昵称，或用 `GetProfile` 核对。框架不自动重试。
+
+其他拒绝码：`invalid_name`（昵称非法）、`storage_disabled`（未启用）、`storage_busy`（同一玩家已有存档操作或并发已满）、`storage_timeout`（超时）、`storage_unavailable`（发现、路由或存储异常）。已有会话可继续进行内存房间操作。
+
+登录加载和单次存档调用各限时 2 秒。每个 Game 最多同时处理 64 个已登录玩家的存档请求。停机按 Gate、Game、DB、Proxy 的顺序进行。Game 停止受理后最多等待 2.25 秒收集存档结果，DB 摘除注册后最多等待 3 秒排空和关闭文件。失败时可按 `player`、`request`、`save` 和 `shutdown` 查找 Game 日志。已确认的写入无需停机时再次保存。

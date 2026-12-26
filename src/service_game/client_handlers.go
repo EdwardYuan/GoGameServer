@@ -14,8 +14,7 @@ import (
 // 不应等待依赖该循环处理的事件或执行长时间阻塞操作。
 type ClientHandler func(proto.Message) (proto.Message, error)
 
-// PlayerHandler runs on the Game business loop. The context is valid only for
-// the duration of the call.
+// PlayerHandler 在 Game 业务循环中运行，上下文仅在调用期间有效。
 type PlayerHandler func(PlayerContext, proto.Message) (proto.Message, error)
 
 type clientHandlers struct {
@@ -45,8 +44,8 @@ func (gs *GameServer) RegisterPlayerHandler(id int32, handler PlayerHandler) err
 }
 
 func (gs *GameServer) registerHandler(id int32, handler registeredHandler) error {
-	if id == sessionpb.MsgIDLogin {
-		return fmt.Errorf("message id %d is reserved for login", id)
+	if id == sessionpb.MsgIDLogin || id == sessionpb.MsgIDGetProfile || id == sessionpb.MsgIDSetName {
+		return fmt.Errorf("message id %d is reserved for sessions", id)
 	}
 	if _, ok := protocol.NewMessageByID(id); !ok {
 		return fmt.Errorf("client message id %d has no registered protocol type", id)

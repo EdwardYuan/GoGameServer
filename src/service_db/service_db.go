@@ -1,81 +1,150 @@
 package service_db
 
 import (
-	"net"
+	"context"
+	"errors"
 	"sync"
+	"time"
 
+	"GoGameServer/src/codec"
 	"GoGameServer/src/config"
+	"GoGameServer/src/game"
 	"GoGameServer/src/lib"
+	"GoGameServer/src/pb"
 	"GoGameServer/src/service_common"
+	"google.golang.org/protobuf/proto"
 )
 
+// DB 只接受 Proxy 转来的 Game 请求。单个工作协程按接收顺序执行事务。
 type ServiceDB struct {
-	gsConn net.Conn
-	li     net.Listener
 	*service_common.ServerCommon
-	stopOnce sync.Once
+	store        *Store
+	link         *service_common.ProxyLink
+	registration *service_common.Registration
+	mu           sync.Mutex
+	stopping     bool
+	queue        chan dbJob
+	done         chan struct{}
+	stopOnce     sync.Once
 }
 
-func NewServiceDB(_name string, idx int) *ServiceDB {
-	return &ServiceDB{
-		ServerCommon: service_common.NewServerCommon(_name, idx),
-	}
+type dbJob struct {
+	msg  *pb.ProtoInternal
+	send func([]byte) error
 }
 
-func (s *ServiceDB) Start() error {
-	if err := s.ServerCommon.Start(); err != nil {
-		return err
-	}
-	addr := config.DBServiceAddr + ":" + config.DBServicePort
-	li, err := net.Listen("tcp", addr)
-	if err != nil {
-		return err
-	}
-	s.li = li
-	go func() {
-		conn, err := s.li.Accept()
+func NewServiceDB(name string, idx int) *ServiceDB {
+	s := &ServiceDB{ServerCommon: service_common.NewServerCommon(name, idx), queue: make(chan dbJob, 128)}
+	s.link = service_common.NewProxyLink(name, s.receive)
+	return s
+}
+
+func (s *ServiceDB) Start() (err error) {
+	defer func() {
 		if err != nil {
-			lib.LogIfError(err, "accept")
-			return
+			s.Stop()
 		}
-		s.gsConn = conn
 	}()
+	if err = s.ServerCommon.Start(); err != nil {
+		return err
+	}
+	if err = codec.SetDefaultCodecScheme(codec.CodecSchemeProtobuf); err != nil {
+		return err
+	}
+	if config.DBPath == "" {
+		return errors.New("必须指定 dbserver.path")
+	}
+	if s.store, err = Open(config.DBPath); err != nil {
+		return err
+	}
+	s.done = make(chan struct{})
 	go s.Run()
+	if err = s.link.Start(config.ProxyAddr); err != nil {
+		return err
+	}
+	info := service_common.NewServerInfo(int32(s.Id), s.Name, "dbserver", "", 0)
+	s.registration, err = service_common.RegisterService(config.EtcdUrl, info)
 	return err
 }
 
 func (s *ServiceDB) Stop() {
 	s.stopOnce.Do(func() {
 		s.ServerCommon.Stop()
-		if s.gsConn != nil {
-			if err := s.gsConn.Close(); err != nil {
-				lib.LogIfError(err, "stop service db connection error")
+		s.mu.Lock()
+		s.stopping = true
+		close(s.queue)
+		s.mu.Unlock()
+		s.registration.Stop()
+		if s.done != nil {
+			select {
+			case <-s.done:
+			case <-time.After(3 * time.Second):
+				lib.SugarLogger.Errorf("DB 停机排空超时 instance=%s path=%s queued=%d", s.Name, config.DBPath, len(s.queue))
 			}
 		}
-		if s.li != nil {
-			if err := s.li.Close(); err != nil {
-				lib.LogIfError(err, "stop service db listener error")
-			}
-		}
+		s.link.Stop()
 	})
 }
 
-func (s *ServiceDB) Run() {
-	for {
-		select {
-		case <-s.CloseChan:
-			s.Stop()
-			return
-		case <-s.SvrTick.C:
-			lib.SugarLogger.Info("tick")
-
-			return
-		default:
-			// 未收到消息，继续运行
-			lib.SugarLogger.Info("no message received")
-			lib.SysLoggerFatal(nil, "no message received")
-			return
-
-		}
+func (s *ServiceDB) receive(msg *pb.ProtoInternal, send func([]byte) error) {
+	if msg.Cmd != pb.InternalProfileRequest || msg.Dst != s.Name || msg.RequestId == 0 {
+		return
 	}
+	j := dbJob{msg, send}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopping {
+		j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
+		return
+	}
+	select {
+	case s.queue <- j:
+	default:
+		j.reply(pb.RouteStatus_ROUTE_OVERLOADED, nil)
+	}
+}
+
+func (s *ServiceDB) Run() {
+	defer close(s.done)
+	defer func() { lib.LogIfError(s.store.Close(), "关闭存档文件失败") }()
+	for j := range s.queue {
+		if j.msg.AdmissionExpired() {
+			j.reply(pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED, nil)
+			continue
+		}
+		var req pb.ProfileRequest
+		if proto.Unmarshal(j.msg.Data, &req) != nil {
+			j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
+			continue
+		}
+		ctx, cancel := context.WithDeadline(context.Background(), time.UnixMilli(j.msg.DeadlineUnixMilli))
+		var p game.Profile
+		var err error
+		if req.Save {
+			p, err = s.store.Save(ctx, req.PlayerId, req.ExpectedRevision, req.Name)
+		} else {
+			p, err = s.store.Load(ctx, req.PlayerId)
+		}
+		cancel()
+		conflict := errors.Is(err, game.ErrConflict)
+		if err != nil && !conflict {
+			lib.SugarLogger.Errorf("存档失败 player=%q request=%d save=%t: %v", req.PlayerId, j.msg.RequestId, req.Save, err)
+			j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
+			continue
+		}
+		data, err := proto.Marshal(&pb.ProfileResponse{PlayerId: req.PlayerId, Name: p.Name, Revision: p.Revision, Conflict: conflict})
+		if err != nil {
+			j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
+			continue
+		}
+		j.reply(pb.RouteStatus_ROUTE_OK, data)
+	}
+}
+
+func (j dbJob) reply(status pb.RouteStatus, data []byte) {
+	packet, err := codec.EncodeMessage(&pb.ProtoInternal{Cmd: pb.InternalProfileResponse, Dst: j.msg.Src, RequestId: j.msg.RequestId, Status: status, Data: data})
+	if err == nil {
+		err = j.send(packet)
+	}
+	lib.LogIfError(err, "DB 发送存档结果失败")
 }

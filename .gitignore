@@ -26,4 +26,6 @@ src/run/m3_e2e_test.go
 src/run/m5_e2e_test.go
 src/run/m6_1_e2e_test.go
 src/run/m6_2_e2e_test.go
+src/run/m6_3_e2e_test.go
+players.db
 docs/design/

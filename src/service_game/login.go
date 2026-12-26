@@ -3,14 +3,17 @@ package service_game
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
+	"GoGameServer/src/game"
 	"GoGameServer/src/service_game/sessionpb"
 	"google.golang.org/protobuf/proto"
 )
 
 // 只有业务循环能修改 pending 和会话；工作协程只投递认证结果。
 type loginAttempt struct {
+	profile          *game.Profile
 	conn             connectionID
 	order, requestID uint64
 	seq              int32
@@ -20,6 +23,7 @@ type loginAttempt struct {
 }
 
 type loginResult struct {
+	loaded  *game.Profile
 	attempt *loginAttempt
 	player  string
 	err     error
@@ -70,19 +74,58 @@ func (gs *GameServer) finishLogin(result *loginResult) error {
 	if gs.sessions.pending[a.conn] != a || gs.ctx.Err() != nil {
 		return nil
 	}
-	delete(gs.sessions.pending, a.conn)
-	defer a.cancel()
 	deadline, _ := a.ctx.Deadline()
+	expired := !time.Now().Before(deadline) || a.ctx.Err() != nil || errors.Is(result.err, context.DeadlineExceeded)
 	var response proto.Message
 	switch {
-	case !time.Now().Before(deadline) || a.ctx.Err() != nil || errors.Is(result.err, context.DeadlineExceeded):
+	case result.loaded != nil:
+		if expired || result.err != nil {
+			slog.Warn("登录加载存档失败", "player", result.player, "request", a.requestID, "timeout", expired, "error", result.err)
+			response = storageRejection(result.err, expired)
+		} else {
+			a.profile = result.loaded
+			response = gs.bindPlayer(a, result.player)
+		}
+	case expired:
 		response = &sessionpb.Rejection{Code: "auth_timeout"}
 	case errors.Is(result.err, ErrInvalidCredentials):
 		response = &sessionpb.Rejection{Code: "invalid_credentials"}
 	case result.err != nil || result.player == "" || len(result.player) > 128:
 		response = &sessionpb.Rejection{Code: "auth_unavailable"}
 	default:
-		response = gs.bindPlayer(a, result.player)
+		session := gs.sessions.players[result.player]
+		if gs.store != nil && (session == nil || !time.Now().Before(session.expires)) {
+			if gs.loadProfile(a, result.player) {
+				return nil
+			}
+			response = &sessionpb.Rejection{Code: "storage_busy"}
+		} else {
+			response = gs.bindPlayer(a, result.player)
+		}
 	}
+	delete(gs.sessions.pending, a.conn)
+	a.cancel()
 	return sendClientMessage(a.conn, a.seq, response, a.requestID, a.send)
+}
+
+// 认证成功后单独计时，加载完成前不创建 Agent 或绑定连接。
+func (gs *GameServer) loadProfile(a *loginAttempt, id string) bool {
+	s := gs.sessions
+	select {
+	case s.slots <- struct{}{}:
+	default:
+		return false
+	}
+	a.cancel()
+	ctx, cancel := context.WithTimeout(gs.ctx, storageTimeout)
+	a.ctx, a.cancel = ctx, cancel
+	gs.authWorkers.Go(func() {
+		defer func() { <-s.slots }()
+		p, err := gs.store.Load(ctx, id)
+		select {
+		case gs.recvChan <- proxyRequest{login: &loginResult{attempt: a, player: id, loaded: &p, err: err}}:
+		case <-gs.ctx.Done():
+		}
+	})
+	return true
 }

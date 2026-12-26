@@ -16,6 +16,9 @@ var (
 	EtcdUrl           string
 	DBServiceAddr     string
 	DBServicePort     string
+	StorageMode       string
+	StorageTarget     string
+	DBPath            string
 	ProxyAddr         string
 	ProxyPort         string
 	ProxyForGamesAddr string

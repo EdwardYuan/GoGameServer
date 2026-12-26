@@ -93,7 +93,7 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
 	name, _ := c.Context().(string)
 	if msg.Cmd == pb.InternalProxySync {
 		role := serviceTypeFromName(msg.Dst)
-		if name != "" || (role != "gate" && role != "game" && role != "login") {
+		if name != "" || (role != "gate" && role != "game" && role != "login" && role != "dbserver") {
 			return gnet.Close
 		}
 		// 先写入握手确认，再发布绑定，防止其他连接转发的业务帧抢在确认之前。
@@ -137,6 +137,13 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
 		srcRole, dstRole = "game", "login"
 	case pb.InternalAuthResponse:
 		srcRole, dstRole = "login", "game"
+	case pb.InternalProfileRequest:
+		if msg.RequestId == 0 {
+			return gnet.Close
+		}
+		srcRole, dstRole = "game", "dbserver"
+	case pb.InternalProfileResponse:
+		srcRole, dstRole = "dbserver", "game"
 	case pb.InternalCloseClient, pb.InternalRouteFailure:
 		srcRole, dstRole = "game", "gate"
 	default:
@@ -154,7 +161,7 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
 	}
 	// 以当前有效连接绑定的服务名作为来源，不使用对端填写的 Src。
 	msg.Src = name
-	correlated := (msg.Cmd == pb.InternalProxyToGame || msg.Cmd == pb.InternalAuthRequest) && msg.RequestId != 0
+	correlated := (msg.Cmd == pb.InternalProxyToGame || msg.Cmd == pb.InternalAuthRequest || msg.Cmd == pb.InternalProfileRequest) && msg.RequestId != 0
 	if correlated && msg.AdmissionExpired() {
 		return rejectRoute(c, msg, pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED)
 	}
@@ -247,6 +254,8 @@ func (p *ServiceProxy) LoadConfig(path string) error {
 
 func serviceTypeFromName(name string) string {
 	switch {
+	case strings.HasPrefix(name, "dbserver_") && len(name) > len("dbserver_"):
+		return "dbserver"
 	case strings.HasPrefix(name, "login_") && len(name) > len("login_"):
 		return "login"
 	case strings.HasPrefix(name, "game_") && len(name) > len("game_"):

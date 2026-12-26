@@ -21,6 +21,8 @@ const (
 	InternalRouteFailure
 	InternalAuthRequest
 	InternalAuthResponse
+	InternalProfileRequest
+	InternalProfileResponse
 )
 
 // RouteFailure 构造业务处理开始前的请求拒绝响应。

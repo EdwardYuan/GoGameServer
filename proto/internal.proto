@@ -42,6 +42,20 @@ message AuthTicket {
     bytes signature = 2;
 }
 
+message ProfileRequest {
+    string player_id = 1;
+    bool save = 2;
+    uint64 expected_revision = 3;
+    string name = 4;
+}
+
+message ProfileResponse {
+    string player_id = 1;
+    uint64 revision = 2;
+    string name = 3;
+    bool conflict = 4;
+}
+
 message GateToProxy {
     int32 Cmd = 1;
     uint64 SessionId = 2;
