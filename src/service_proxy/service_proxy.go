@@ -19,25 +19,35 @@ type ServiceProxy struct {
 	*service_common.ServerCommon
 	gnet.BuiltinEventEngine
 	// ServiceConnections 将 game_1、gate_1 等服务名映射到通过 InternalProxySync 握手绑定的连接。
-	ServiceConnections map[string]gnet.Conn
+	ServiceConnections map[string]proxyConn
 	forward            chan routedMessage
 	done               chan struct{}
 	mu                 sync.RWMutex
 	stopOnce           sync.Once
 	listener           service_common.Listener
+	tlsListener        proxyTLSListener
 	registration       *service_common.Registration
 }
 
 type routedMessage struct {
-	conn gnet.Conn
+	conn proxyConn
 	msg  *pb.ProtoInternal
+}
+
+// proxyConn 让两种监听方式复用相同的握手、路由和过载处理。
+type proxyConn interface {
+	io.Writer
+	Context() any
+	SetContext(any)
+	OutboundBuffered() int
+	AsyncWrite([]byte, gnet.AsyncCallback) error
 }
 
 func NewServiceProxy(_name string, id int) *ServiceProxy {
 	return &ServiceProxy{
 		ServerCommon:       service_common.NewServerCommon(_name, id),
 		forward:            make(chan routedMessage, lib.MaxMessageCount),
-		ServiceConnections: make(map[string]gnet.Conn, lib.MaxGameServerCount),
+		ServiceConnections: make(map[string]proxyConn, lib.MaxGameServerCount),
 	}
 }
 
@@ -57,8 +67,17 @@ func (p *ServiceProxy) Start() (err error) {
 	if err != nil {
 		return err
 	}
-	// 即使旧 TCP 连接仍处于 TIME_WAIT，也允许立即在原地址重启。
-	if err = p.listener.Start(p, config.ProxyAddr, gnet.WithMulticore(true), gnet.WithReuseAddr(true)); err != nil {
+	tlsConfig, err := service_common.ProxyTLSConfig(true)
+	if err != nil {
+		return err
+	}
+	if tlsConfig != nil {
+		err = p.tlsListener.start(p, config.ProxyAddr, tlsConfig)
+	} else {
+		// 即使旧 TCP 连接仍处于 TIME_WAIT，也允许立即在原地址重启。
+		err = p.listener.Start(p, config.ProxyAddr, gnet.WithMulticore(true), gnet.WithReuseAddr(true))
+	}
+	if err != nil {
 		return err
 	}
 	info := service_common.NewServerInfo(int32(p.Id), p.Name, "proxy", host, port)
@@ -87,7 +106,7 @@ func (p *ServiceProxy) OnTraffic(c gnet.Conn) (action gnet.Action) {
 	}
 }
 
-func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
+func (p *ServiceProxy) handleFrame(frame []byte, c proxyConn) gnet.Action {
 	started := time.Now()
 	msg := &pb.ProtoInternal{}
 	if err := codec.Unmarshal(frame, msg); err != nil {
@@ -98,6 +117,10 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
 	if msg.Cmd == pb.InternalProxySync {
 		role := serviceTypeFromName(msg.Dst)
 		if p.Draining() || name != "" || (role != "gate" && role != "game" && role != "login" && role != "dbserver") {
+			return gnet.Close
+		}
+		if peer, ok := c.(*proxyTLSConn); ok && !peer.matchesService(msg.Dst) {
+			lib.SugarLogger.Warn("Proxy 拒绝证书身份与握手实例不一致的连接")
 			return gnet.Close
 		}
 		// 先写入握手确认，再发布绑定，防止其他连接转发的业务帧抢在确认之前。
@@ -206,7 +229,7 @@ func (p *ServiceProxy) handleFrame(frame []byte, c gnet.Conn) gnet.Action {
 	}
 }
 
-func rejectRoute(c gnet.Conn, request *pb.ProtoInternal, status pb.RouteStatus) gnet.Action {
+func rejectRoute(c proxyConn, request *pb.ProtoInternal, status pb.RouteStatus) gnet.Action {
 	// 对端停止读取时，限制待发送的拒绝响应，避免缓冲区无限增长。
 	if c.OutboundBuffered() >= lib.MaxReceiveBufCap {
 		return gnet.Close
@@ -219,11 +242,11 @@ func rejectRoute(c gnet.Conn, request *pb.ProtoInternal, status pb.RouteStatus) 
 }
 
 // 在连接的事件循环中调用，保证写出顺序。
-func writeProxyControl(c gnet.Conn, cmd int32, dst string, seq uint64) error {
+func writeProxyControl(c proxyConn, cmd int32, dst string, seq uint64) error {
 	return writeProxyMessage(c, &pb.ProtoInternal{Cmd: cmd, Dst: dst, SessionId: seq})
 }
 
-func writeProxyMessage(c gnet.Conn, msg *pb.ProtoInternal) error {
+func writeProxyMessage(c proxyConn, msg *pb.ProtoInternal) error {
 	packet, err := codec.EncodeMessage(msg)
 	if err != nil {
 		return err
@@ -236,6 +259,11 @@ func writeProxyMessage(c gnet.Conn, msg *pb.ProtoInternal) error {
 }
 
 func (p *ServiceProxy) OnClose(c gnet.Conn, _ error) gnet.Action {
+	p.unbind(c)
+	return gnet.None
+}
+
+func (p *ServiceProxy) unbind(c proxyConn) {
 	name, _ := c.Context().(string)
 	p.mu.Lock()
 	if p.ServiceConnections[name] == c {
@@ -243,7 +271,6 @@ func (p *ServiceProxy) OnClose(c gnet.Conn, _ error) gnet.Action {
 		lib.SugarLogger.Infof("Proxy unbound service %s", name)
 	}
 	p.mu.Unlock()
-	return gnet.None
 }
 
 func (p *ServiceProxy) Stop() {
@@ -256,11 +283,12 @@ func (p *ServiceProxy) Stop() {
 			<-p.done
 		}
 		lib.LogIfError(p.listener.Stop(), "ServiceProxy stop listener")
+		p.tlsListener.stop()
 	})
 }
 
 func (p *ServiceProxy) Ready() bool {
-	return !p.Draining() && p.listener.Ready() && p.registration.Current()
+	return !p.Draining() && (p.listener.Ready() || p.tlsListener.ready.Load()) && p.registration.Current()
 }
 
 func (p *ServiceProxy) QueueDepth() int { return len(p.forward) }

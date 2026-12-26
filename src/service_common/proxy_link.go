@@ -2,6 +2,7 @@ package service_common
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -32,6 +33,7 @@ type ProxyLink struct {
 	mu      sync.Mutex
 	started bool
 	active  *proxySession
+	tls     *tls.Config
 
 	dial       func(context.Context, string, string) (net.Conn, error)
 	timeout    time.Duration
@@ -105,6 +107,20 @@ func (l *ProxyLink) Start(addr string) error {
 		l.mu.Unlock()
 		return ErrProxyUnavailable
 	}
+	tlsConfig, err := ProxyTLSConfig(false)
+	if err != nil {
+		l.mu.Unlock()
+		return err
+	}
+	if tlsConfig != nil {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			l.mu.Unlock()
+			return fmt.Errorf("Proxy TLS 地址: %w", err)
+		}
+		tlsConfig.ServerName = host
+	}
+	l.tls = tlsConfig
 	l.started = true
 	l.mu.Unlock()
 
@@ -152,6 +168,9 @@ func (l *ProxyLink) connect(addr string) (*proxySession, error) {
 	conn, err := l.dial(l.ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
+	}
+	if l.tls != nil {
+		conn = tls.Client(conn, l.tls)
 	}
 	session := &proxySession{
 		conn: conn, out: make(chan proxyWrite, l.queueSize),

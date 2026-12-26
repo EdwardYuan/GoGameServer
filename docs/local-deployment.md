@@ -63,4 +63,15 @@ etcdctl role grant-permission ggs-game-1 read services/ --prefix
 etcdctl user grant-role game_1 ggs-game-1
 ```
 
-Gate 同样需要自己的注册键和前缀读取权限；Proxy、Login、DB 只需要读写各自的注册键。默认本地脚本保留无需凭证的回环 etcd，供开发和回归使用。此配置保护注册和发现连接；Proxy 内部链路的 TLS 与服务认证仍待接入。
+Gate 同样需要自己的注册键和前缀读取权限；Proxy、Login、DB 只需要读写各自的注册键。默认本地脚本保留无需凭证的回环 etcd，供开发和回归使用。
+
+## Proxy 内部链路 mTLS
+
+在 Proxy、Gate、Game、Login 和 DB 进程分别设置 `GGS_PROXY_TLS=mtls`、`GGS_PROXY_TLS_CA_FILE`、`GGS_PROXY_TLS_CERT_FILE` 和 `GGS_PROXY_TLS_KEY_FILE`。文件使用 PEM 格式。为内部链路使用专用 CA，为每个实例签发独立证书和私钥：
+
+| 进程 | 证书要求 |
+| --- | --- |
+| Proxy | `serverAuth`；DNS 或 IP SAN 必须匹配 `[proxy].addr` 的主机部分。 |
+| Gate、Game、Login、DB | `clientAuth`；唯一的 URI SAN 必须是 `spiffe://gogameserver/service/<实例名>`，如 `spiffe://gogameserver/service/game_1`。 |
+
+Proxy 验证客户端证书后，还会核对 URI SAN 与应用握手声明的实例名。每个内部端口只使用一种传输模式；启用 mTLS 后，不接受明文握手。证书配置不完整时服务启动失败，更新证书后需重启对应进程。开发环境未设置这些变量时继续使用原有回环 TCP。此设置不影响客户端到 Gate 的 TCP 协议和 HTTP 探针。
