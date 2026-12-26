@@ -48,3 +48,19 @@ curl -i http://127.0.0.1:9205/readyz
 `SIGTERM` 或 `SIGINT` 触发摘流：就绪立即变为 503，服务停止受理新业务并撤销 etcd 注册。仅探针状态变化不会中断现有玩法，例如发现过期时，已绑定的 Gate 连接仍可继续访问可达的 Game。
 
 按 Gate → Game → DB/Login → Proxy → etcd 停止。Gate 拒绝新连接，向已有连接的新请求返回 `game_unavailable`，给先前已转发请求保留约 2.25 秒回复窗口。Game 取消未完成的登录、拒绝未进入业务处理的请求，并继续收集已受理的存档结果；DB 限时排空队列，Login 完成已入队认证。回复写出是尽力而为，连接断开时仍应按 [存档协议](game-handlers.md#玩家存档m63) 核对未确认写入。
+
+## etcd TLS 与访问控制
+
+手动部署时，将 `[etcd].endpoints` 设为 `https://<etcd 主机>:2379`。注册和发现都会校验证书及主机名，最低支持 TLS 1.2。默认使用系统信任库；使用私有 CA 时，在服务进程设置 `GGS_ETCD_CA_FILE`，指向 CA 的 PEM 文件。
+
+在 etcd 端启用认证，为每个实例创建独立账号，并在该实例的进程环境中同时设置 `GGS_ETCD_USERNAME` 和 `GGS_ETCD_PASSWORD`。未启用 TLS 的 endpoint 会拒绝这些配置。不要在应用进程中使用 etcd 管理员账号。
+
+使用 etcd 管理员身份分配权限。例如，`game_1` 需要读写自己的注册键，并读取 `services/` 前缀来发现 Login 和 DB；可在创建 `ggs-game-1` 角色和对应用户后执行：
+
+```sh
+etcdctl role grant-permission ggs-game-1 readwrite services/game_1
+etcdctl role grant-permission ggs-game-1 read services/ --prefix
+etcdctl user grant-role game_1 ggs-game-1
+```
+
+Gate 同样需要自己的注册键和前缀读取权限；Proxy、Login、DB 只需要读写各自的注册键。默认本地脚本保留无需凭证的回环 etcd，供开发和回归使用。此配置保护注册和发现连接；Proxy 内部链路的 TLS 与服务认证仍待接入。

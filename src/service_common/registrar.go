@@ -41,10 +41,7 @@ func RegisterService(endpoint string, info ServerInfo) (*Registration, error) {
 	if err != nil {
 		return nil, err
 	}
-	cli, err := clientv3.New(clientv3.Config{
-		Endpoints:   []string{NormalizeEtcdEndpoint(endpoint)},
-		DialTimeout: registrationTimeout,
-	})
+	cli, err := newEtcdClient(endpoint, registrationTimeout)
 	if err != nil {
 		return nil, err
 	}

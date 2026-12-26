@@ -40,7 +40,7 @@ func TestSignedAuthentication(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := s.issue(&pb.ProtoInternal{Src: "game_7", Data: data}, now)
+		raw, denied, err := s.issue(&pb.ProtoInternal{Src: "game_7", Data: data}, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -50,7 +50,7 @@ func TestSignedAuthentication(t *testing.T) {
 		}
 		var claims pb.AuthClaims
 		if proto.Unmarshal(ticket.Claims, &claims) != nil || claims.PlayerId != tc.player ||
-			claims.Denied != (tc.player == "") || claims.Game != "game_7" || !bytes.Equal(claims.Nonce, nonce) ||
+			denied != (tc.player == "") || claims.Denied != denied || claims.Game != "game_7" || !bytes.Equal(claims.Nonce, nonce) ||
 			claims.ExpiresUnixMilli != now.Add(10*time.Second).UnixMilli() {
 			t.Fatal("票据内容错误")
 		}

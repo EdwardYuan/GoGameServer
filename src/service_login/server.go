@@ -120,13 +120,13 @@ func (s *Server) receive(msg *pb.ProtoInternal, send func([]byte) error) {
 	s.admission.Lock()
 	defer s.admission.Unlock()
 	if s.Draining() {
-		job.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
+		job.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil, false)
 		return
 	}
 	select {
 	case s.queue <- job:
 	default:
-		job.reply(pb.RouteStatus_ROUTE_OVERLOADED, nil)
+		job.reply(pb.RouteStatus_ROUTE_OVERLOADED, nil, false)
 	}
 }
 

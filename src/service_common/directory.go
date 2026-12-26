@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"sync/atomic"
 	"time"
-
-	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
 // Directory 原子发布只读快照。启动后由调用方负责停止。
@@ -18,9 +16,7 @@ type Directory struct {
 
 func (d *Directory) Start(endpoint string) error {
 	const startupTimeout = 8 * time.Second
-	cli, err := clientv3.New(clientv3.Config{
-		Endpoints: []string{NormalizeEtcdEndpoint(endpoint)}, DialTimeout: startupTimeout,
-	})
+	cli, err := newEtcdClient(endpoint, startupTimeout)
 	if err != nil {
 		return err
 	}
