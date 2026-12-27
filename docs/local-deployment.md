@@ -9,7 +9,7 @@ export PATH="$(go env GOPATH)/bin:$PATH" # 设置了 GOBIN 时改用该目录
 ./scripts/local-stack.sh credentials
 ```
 
-`start` 自动生成 protobuf、构建服务并启动 etcd → Proxy → Login → DB → Game → Gate。脚本通过 `etcdctl` 检查 etcd，其他服务等待各自的启动成功日志。Gate 在 `127.0.0.1:8890` 接收 TCP 客户端。使用 `credentials` 显示的 `alice`、`bob` 令牌发送 `Login`，成功后可用 `SetName` 保存昵称，或让两人用 `JoinRoom` 加入同一房间。协议见 [客户端与游戏处理器](game-handlers.md)。
+`start` 自动生成 protobuf、构建服务并启动 etcd → Proxy → Login → DB → Game → Gate。脚本通过 `etcdctl` 检查 etcd，其他服务等待各自的启动成功日志。Gate 在 `127.0.0.1:8890` 接收 TCP 客户端。使用 `credentials` 显示的 `alice`、`bob` 令牌发送 `Login`，成功后可用 `SetName` 保存昵称，或让两人用 `JoinRoom` 加入同一房间。
 
 | 命令 | 行为 |
 | --- | --- |
@@ -76,7 +76,7 @@ curl -i http://127.0.0.1:9205/readyz
 
 `SIGTERM` 或 `SIGINT` 触发摘流：就绪立即变为 503，服务停止受理新业务并撤销 etcd 注册。仅探针状态变化不会中断现有玩法，例如发现过期时，已绑定的 Gate 连接仍可继续访问可达的 Game。
 
-按 Gate → Game → DB/Login → Proxy → etcd 停止。Gate 拒绝新连接，向已有连接的新请求返回 `game_unavailable`，给先前已转发请求保留约 2.25 秒回复窗口。Game 取消未完成的登录、拒绝未进入业务处理的请求，并继续收集已受理的存档结果。DB 停止接收新请求并撤销注册，等待已受理的请求排空；撤销注册后若再等 3 秒仍未排空，则取消存储工作。工作协程退出后，DB 尝试刷新回复并关闭存储后端。Login 完成已入队认证。回复写出是尽力而为，连接断开时仍应按 [存档协议](game-handlers.md#玩家存档m63) 核对未确认写入。
+按 Gate → Game → DB/Login → Proxy → etcd 停止。Gate 拒绝新连接，向已有连接的新请求返回 `game_unavailable`，给先前已转发请求保留约 2.25 秒回复窗口。Game 取消未完成的登录、拒绝未进入业务处理的请求，并继续收集已受理的存档结果。DB 停止接收新请求并撤销注册，等待已受理的请求排空；撤销注册后若再等 3 秒仍未排空，则取消存储工作。工作协程退出后，DB 尝试刷新回复并关闭存储后端。Login 完成已入队认证。
 
 ## etcd TLS 与访问控制
 

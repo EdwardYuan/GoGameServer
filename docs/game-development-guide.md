@@ -17,7 +17,7 @@
 
 ## 2. 接入客户端和 Game 玩法
 
-1. **定义协议。** 为请求、响应和推送定义 protobuf 和协议号；确定参数校验、客户端错误码及兼容规则。通过 `protocol.RegisterType` 注册类型，用 `RegisterPlayerHandler` 绑定需要登录的玩法；公开请求使用 `RegisterClientHandler`。注册方式见[客户端业务接入](game-handlers.md)。
+1. **定义协议。** 为请求、响应和推送定义 protobuf 和协议号；确定参数校验、客户端错误码及兼容规则。通过 `protocol.RegisterType` 注册类型，用 `RegisterPlayerHandler` 绑定需要登录的玩法；公开请求使用 `RegisterClientHandler`。
 2. **组装正式游戏模块。** 参考 [`src/run/run.go`](../src/run/run.go) 的启动入口，将实际玩法注册到 Game 实例，替换示例玩法。访问玩家数据时使用认证会话中的稳定身份，不能信任客户端传入的玩家 ID 就代表调用者。
 3. **让业务循环保持可响应。** 处理器同步执行，不在其中等待数据库 RPC。需要持久化的操作应按现有存档处理方式设计异步执行、并发上限和完成回送；完成时再次确认请求仍属于当前会话，防止断线或接管后将迟到结果作用到旧会话。参考 [`src/service_game/profiles.go`](../src/service_game/profiles.go)。
 4. **定义可见结果。** 明确何时回复成功、何时推送状态以及失败后用户能否重试。框架现有领域 RPC 会将普通处理失败作为服务不可用返回；若客户端必须区分库存不足、已领取、版本冲突等预期业务结果，在类型化响应中显式定义它们，由 Game 映射为客户端结果。

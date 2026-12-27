@@ -1,6 +1,6 @@
 # GoGameServer 当前架构
 
-本文依据当前代码与 CLI 实现整理（基线提交 `45ae4a7`）。GoGameServer 是一个消息驱动的 Go 游戏服务端：Gate 接入客户端，Proxy 按内部服务名转发消息，Game 在单业务循环中管理会话与玩法状态，Login 负责认证，DB 负责持久化。服务发现、实例注册和玩家归属由 etcd 维护。
+GoGameServer 是一个消息驱动的 Go 游戏服务端：Gate 接入客户端，Proxy 按内部服务名转发消息，Game 在单业务循环中管理会话与玩法状态，Login 负责认证，DB 负责持久化。服务发现、实例注册和玩家归属由 etcd 维护。
 
 ## 1. 运行架构
 
@@ -169,7 +169,7 @@ flowchart LR
 | 会话、`Agent`、`Player`、房间 | Game 内存 | 重启后重建；房间 ID 和版本只在单个 Game 内有意义；会话过期触发清理回调。 |
 | 玩家资料 | DB 后端（MySQL 默认 / bbolt 显式） | MySQL 需部署时显式迁移并检查 `schema_version`；保留同一数据库可恢复已确认存档。 |
 
-当前可以运行多个 Gate/Game，但不提供透明负载均衡、自动迁移、跨 Game 房间或故障接管。Game 的归属检查只约束登录实例；DB 的版本控制防止旧版本覆盖新版本，但尚未校验写入方是否拥有玩家归属。固定分区、故障接管和写入权校验属于后续设计，见[多实例归属说明](design/m8-ownership.md)与[持久化设计](design/persistence-design.md)。
+当前可以运行多个 Gate/Game，但不提供透明负载均衡、自动迁移、跨 Game 房间或故障接管。Game 的归属检查只约束登录实例；DB 的版本控制防止旧版本覆盖新版本，但尚未校验写入方是否拥有玩家归属。固定分区、故障接管和写入权校验属于后续设计。
 
 ## 6. 部署与运维
 
@@ -177,6 +177,6 @@ flowchart LR
 - **生产存储**：MySQL 为默认后端，`GoGameServer migrate` 使用 `GGS_MYSQL_DSN` 执行版本化迁移；`dbserver` 在启动时检查连接、schema 版本和表可读后才会连接 Proxy 与注册 etcd，失败不接流量也不回退。迁移与运行分别使用部署注入的凭证环境，不写入仓库。
 - **安全**：etcd 可启用 TLS 与服务端认证，私有 CA 通过 `GGS_ETCD_CA_FILE` 注入；Proxy 内部链路可通过 `GGS_PROXY_TLS=mtls` 启用双向 TLS，并校验证书 URI SAN 与握手声明的实例名一致。客户端到 Gate 的 TCP 链路默认不加密。
 - **存活、就绪与停机**：`/livez` 反映 HTTP 探针可响应；`/readyz` 还要求未处于摘流、etcd 租约确认有效、本地监听与 Proxy 链路就绪，以及各自依赖候选可用。`SIGTERM` 触发摘流并撤销注册；停止顺序为 Gate → Game → DB/Login → Proxy → etcd，已受理的在途请求由各服务按自身排空窗口尽力完成。
-- **协议扩展**：先在 `protocol` 注册 Protobuf 类型和消息号，再在 Game 注册 handler；需要登录态、房间或定向推送时可参考[双人房间示例](../src/game/demo/rooms.go)。完整接口与失败语义见[客户端协议与 Game handler](game-handlers.md)。
+- **协议扩展**：先在 `protocol` 注册 Protobuf 类型和消息号，再在 Game 注册 handler；需要登录态、房间或定向推送时可参考[双人房间示例](../src/game/demo/rooms.go)。
 
-相关文档：[本地部署](local-deployment.md) · [客户端协议与 Game handler](game-handlers.md) · [持久化设计](design/persistence-design.md) · [MySQL 持久化开发计划](design/mysql-persistence-implementation-plan.md)。
+相关文档：[本地部署](local-deployment.md) 。
