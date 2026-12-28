@@ -17,6 +17,7 @@ import (
 )
 
 const (
+	// mysqlDSNEnv 和 mysqlExpectedDSNEnv 用于从环境变量读取 MySQL 连接配置。
 	mysqlDSNEnv         = "GGS_MYSQL_DSN"
 	mysqlExpectedDSNEnv = "GGS_MYSQL_EXPECTED_DSN"
 	mysqlSchemaVersion  = 1
