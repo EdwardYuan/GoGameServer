@@ -47,7 +47,7 @@ flowchart LR
     D -.->|"租约注册"| E
 ```
 
-实线表示业务消息与数据流，虚线表示服务发现、注册和玩家归属。五个角色都由同一个可执行文件以 `GoGameServer run <角色> <实例编号>` 启动为独立进程，另提供 `GoGameServer migrate` 执行 MySQL schema 迁移。`scripts/local-stack.sh` 默认显式使用 bbolt 演示；生产默认使用 MySQL。仓库中保留的 `network/`、`CacheServer` 和旧 RabbitMQ `LoginGate` 不属于当前 CLI 主链路。
+实线表示业务消息与数据流，虚线表示服务发现、注册和玩家归属。五个角色都由同一个可执行文件以 `GoGameServer run <角色> <实例编号>` 启动为独立进程，另提供 `GoGameServer migrate` 执行 MySQL schema 迁移。本地启动脚本与生产默认均使用 MySQL，手动部署仍可显式选择 bbolt。仓库中保留的 `network/`、`CacheServer` 和旧 RabbitMQ `LoginGate` 不属于当前 CLI 主链路。
 
 | 角色 | 当前职责 |
 | --- | --- |
@@ -173,7 +173,7 @@ flowchart LR
 
 ## 6. 部署与运维
 
-- **本地拓扑**：`scripts/local-stack.sh` 按 `etcd → Proxy → Login → DB → Game → Gate` 启动，停止时逆序；默认客户端入口为 `127.0.0.1:8890`，脚本配置显式使用 bbolt。默认关闭 HTTP 探针，设置 `GGS_HEALTH_BASE_PORT` 后各进程依次使用连续端口提供 `/livez`、`/readyz` 和 `/metrics`。
+- **本地拓扑**：`scripts/local-stack.sh` 先迁移已创建的 MySQL 数据库，再按 `etcd → Proxy → Login → DB → Game → Gate` 启动，停止时逆序；默认客户端入口为 `127.0.0.1:8890`。默认关闭 HTTP 探针，设置 `GGS_HEALTH_BASE_PORT` 后各进程依次使用连续端口提供 `/livez`、`/readyz` 和 `/metrics`。
 - **生产存储**：MySQL 为默认后端，`GoGameServer migrate` 使用 `GGS_MYSQL_DSN` 执行版本化迁移；`dbserver` 在启动时检查连接、schema 版本和表可读后才会连接 Proxy 与注册 etcd，失败不接流量也不回退。迁移与运行分别使用部署注入的凭证环境，不写入仓库。
 - **安全**：etcd 可启用 TLS 与服务端认证，私有 CA 通过 `GGS_ETCD_CA_FILE` 注入；Proxy 内部链路可通过 `GGS_PROXY_TLS=mtls` 启用双向 TLS，并校验证书 URI SAN 与握手声明的实例名一致。客户端到 Gate 的 TCP 链路默认不加密。
 - **存活、就绪与停机**：`/livez` 反映 HTTP 探针可响应；`/readyz` 还要求未处于摘流、etcd 租约确认有效、本地监听与 Proxy 链路就绪，以及各自依赖候选可用。`SIGTERM` 触发摘流并撤销注册；停止顺序为 Gate → Game → DB/Login → Proxy → etcd，已受理的在途请求由各服务按自身排空窗口尽力完成。

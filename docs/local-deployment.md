@@ -1,6 +1,8 @@
 # 本地部署
 
-使用 Linux、Bash 4+、util-linux 的 `flock`、Go 1.26+、`protoc`、`protoc-gen-go`，以及同版本的 etcd v3 和 `etcdctl`。将工具所在目录加入 `PATH`。本地脚本显式选择 bbolt，完整玩法示例不需要启动 RabbitMQ、Redis 或 MySQL。
+使用 Linux、Bash 4+、util-linux 的 `flock`、Go 1.26+、`protoc`、`protoc-gen-go`，以及同版本的 etcd v3 和 `etcdctl`。将工具所在目录加入 `PATH`。本地脚本使用已启动的 MySQL 8.4，不需要 RabbitMQ 或 Redis。
+
+先在 MySQL 中创建本地开发数据库，并导出 `GGS_MYSQL_DSN`（格式及权限见 [MySQL 存档](#mysql-存档)）。`start` 和 `restart` 都会在启动服务前执行 schema 迁移。如果运行账号没有迁移权限，另行导出 `GGS_MYSQL_MIGRATION_DSN`，作为实际连接和建表的配置；未设置时，迁移使用 `GGS_MYSQL_DSN`。两套 DSN 必须指向相同的 MySQL 网络协议、地址、端口（如适用）和数据库。本地脚本会在执行 DDL 前校验目标，不一致时终止迁移。
 
 ```sh
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
@@ -18,7 +20,7 @@ export PATH="$(go env GOPATH)/bin:$PATH" # 设置了 GOBIN 时改用该目录
 | `./scripts/local-stack.sh stop` | 从 Gate 开始逆序发送 SIGTERM，等待退出 |
 | `./scripts/local-stack.sh restart` | 先停止，再重新构建并启动 |
 
-运行目录默认是仓库下的 `.local-stack/`。可设置 `GGS_LOCAL_DIR` 为独立、私有的目录；之后的管理命令应使用同一个目录。目录中包含统一的 `config.toml`、`logs/<服务>.log`、本地测试凭证 `credentials.local`、etcd 数据和 `players.db`。构建生成的内容和运行数据不入库。停止、重启会保留凭证和数据库；已确认的昵称仍可读取，房间和会话会重新建立。各服务日志在下次启动对应进程时覆盖。
+运行目录默认是仓库下的 `.local-stack/`。可设置 `GGS_LOCAL_DIR` 为独立、私有的目录；之后的管理命令应使用同一个目录。目录中包含统一的 `config.toml`、`logs/<服务>.log`、迁移日志 `logs/migrate.log`、本地测试凭证 `credentials.local` 和 etcd 数据。玩家存档保存在 MySQL；复用同一数据库重启后，仍可读取已确认的昵称，房间和会话会重新建立。旧的 bbolt `players.db` 不会自动导入。各日志在下次执行对应进程时覆盖。
 
 所有监听地址均为 IPv4 回环地址。端口可在 `start` 或 `restart` 时通过下列环境变量覆盖；同一个运行目录建议始终使用相同端口，尤其是 etcd peer 端口。
 
@@ -39,17 +41,35 @@ export PATH="$(go env GOPATH)/bin:$PATH" # 设置了 GOBIN 时改用该目录
 
 先创建空数据库，再用部署环境提供 `GGS_MYSQL_DSN`，格式为 Go MySQL 驱动 DSN，例如 `用户:密码@tcp(主机:3306)/库名?tls=true`。迁移进程应使用有建表、写入版本记录和校验 schema 权限的账号；运行中的 `dbserver` 仅需要读取 `schema_version`，以及读写 `player_profiles`（`SELECT`、`INSERT`、`UPDATE`）。
 
+### 手动迁移（从环境变量文件读取）
+
+本地脚本的 `start` 和 `restart` 已自动迁移。手动部署时，先在仓库外创建权限为 `0600` 的 `mysql-migrate.env`，并填入实际 DSN：
+
+```dotenv
+GGS_MYSQL_DSN=migrator:password@tcp(127.0.0.1:3306)/ggs
+GGS_MYSQL_EXPECTED_DSN=runtime:password@tcp(127.0.0.1:3306)/ggs
+```
+
 ```sh
 ./scripts/build.sh
-./bin/GoGameServer migrate
+./bin/GoGameServer migrate --env-file /path/to/mysql-migrate.env
+```
+
+文件使用 `KEY=VALUE` 格式，支持空行和以 `#` 开头的整行注释。DSN 写在 `=` 后，按原样读取；不加引号，也不使用 `export` 或变量展开。指定 `--env-file` 时，不需要提前导出变量，迁移也不会回退到进程环境。不指定该选项时，`migrate` 仍从进程环境读取这两个变量。
+
+`GGS_MYSQL_DSN` 必填，用于实际连接和建表。`GGS_MYSQL_EXPECTED_DSN` 可省略；使用独立迁移账号时建议填写运行账号的 DSN，它只用于核对目标。本地脚本会自动设置这个变量。两套 DSN 的目标以驱动补全默认值后的协议、地址（含端口）和数据库名为准，不解析主机名别名。
+
+迁移成功后，先启动 etcd 和 Proxy，再在已注入**运行账号** `GGS_MYSQL_DSN` 的环境中启动 `dbserver`：
+
+```sh
 ./bin/GoGameServer --config bin/config/config.toml --cpuprofile= run dbserver 1
 ```
 
-迁移与启动分别在各自注入 DSN 的环境运行，启动 DB 前先启动 etcd 和 Proxy。`migrate` 使用内置迁移，当前版本已就绪时可重复执行；每个库由部署流程单独执行迁移。MySQL 的多条 DDL 不在同一事务内，迁移中断后应检查残留表和版本记录再恢复。`dbserver` 在连接及 schema 检查通过前不会连接 Proxy 或注册 etcd；失败时退出，不回退到 bbolt。
+`migrate` 使用内置迁移，当前版本已就绪时可重复执行。同一数据库上的迁移命令会串行执行，等待锁的时间计入 30 秒超时。各部署流程都应通过此命令迁移，直接执行的 DDL 不受锁保护。MySQL 的多条 DDL 不在同一事务内，迁移中断后应检查残留表和版本记录再恢复。`dbserver` 在连接及 schema 检查通过前不会连接 Proxy 或注册 etcd；失败时退出，不回退到 bbolt。
 
 默认连接池最多 8 个连接、保留最多 4 个空闲连接，连接最长使用 5 分钟。启动检查限时 5 秒；DSN 的 `timeout`、`readTimeout`、`writeTimeout` 默认也为 5 秒，可在 DSN 中覆盖。
 
-本地存储集成测试：给测试专用 MySQL 实例设置 `GOGAMESERVER_TEST_MYSQL_DSN`，执行 `go test ./src/service_db -run '^TestMySQLStore$' -count=1`。测试账号需要创建和删除临时库、建表及创建触发器的权限。Go CI 使用 MySQL 8.4 服务容器运行相同测试。
+本地存储和迁移集成测试：给测试专用 MySQL 实例设置 `GOGAMESERVER_TEST_MYSQL_DSN`，执行 `go test -race ./src/service_db -run '^(TestMySQLStore|TestMySQLMigration)$' -count=1`。测试账号需要创建和删除临时库、建表及创建触发器的权限。Go CI 使用 MySQL 8.4 服务容器运行相同测试。
 
 ### 完整进程验收
 

@@ -24,6 +24,11 @@ flock -n 9 || fail "另一个本地部署命令正在执行：$state"
 roles=(etcd proxy login dbserver game gate)
 export LC_ALL=C
 unset GGS_LOGIN_SEED GGS_LOGIN_ACCOUNTS
+if [[ $action == start || $action == restart ]]; then
+  mysql_dsn="${GGS_MYSQL_DSN:?请先设置 GGS_MYSQL_DSN，指向已创建的本地 MySQL 数据库}"
+  migration_dsn="${GGS_MYSQL_MIGRATION_DSN:-$mysql_dsn}"
+fi
+unset GGS_MYSQL_DSN GGS_MYSQL_MIGRATION_DSN GGS_MYSQL_EXPECTED_DSN
 
 require_commands() {
   local tool
@@ -139,7 +144,7 @@ start_stack() {
     mv credentials.tmp credentials.local
   fi
   load_credentials
-  # 所有角色使用同一份配置；DB 路径相对于固定的运行目录。
+  # 所有角色使用同一份配置；MySQL 凭证仅通过环境传入。
   cat > config.toml <<EOF
 [etcd]
 endpoints = "127.0.0.1:$client"
@@ -157,9 +162,13 @@ public_key = "${credentials[0]}"
 mode = "db"
 target = "dbserver_1"
 [dbserver]
-backend = "bbolt"
-path = "players.db"
+backend = "mysql"
 EOF
+
+  if ! GGS_MYSQL_DSN="$migration_dsn" GGS_MYSQL_EXPECTED_DSN="$mysql_dsn" "$state/GoGameServer" \
+    --config "$state/config.toml" --cpuprofile= migrate >logs/migrate.log 2>&1; then
+    fail "MySQL 迁移失败：$state/logs/migrate.log"
+  fi
 
   # 启动失败时按逆序回收本次进程，保留日志、凭证和数据供下次使用。
   trap 'result=$?; stop_stack || true; exit "$result"' EXIT
@@ -179,6 +188,8 @@ EOF
     if [[ $role == login ]]; then
       GGS_LOGIN_SEED="${credentials[1]}" GGS_LOGIN_ACCOUNTS="${credentials[2]}" \
         launch "$role" "${service[@]}" run "$role" 1
+    elif [[ $role == dbserver ]]; then
+      GGS_MYSQL_DSN="$mysql_dsn" launch "$role" "${service[@]}" run "$role" 1
     else
       launch "$role" "${service[@]}" run "$role" 1
     fi

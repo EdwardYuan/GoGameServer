@@ -17,7 +17,7 @@ To generate the Go types without building the server, run
 
 ### Run
 
-Linux 本地完整环境（etcd、Proxy、Login、DB、Game、Gate）：
+Linux 本地完整环境（etcd、Proxy、Login、DB、Game、Gate）。先创建 MySQL 开发数据库并导出 `GGS_MYSQL_DSN`，详见 [MySQL 存档](docs/local-deployment.md#mysql-存档)。
 
 ```sh
 ./scripts/local-stack.sh start

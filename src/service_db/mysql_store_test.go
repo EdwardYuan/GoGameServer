@@ -12,7 +12,8 @@ import (
 	"github.com/go-sql-driver/mysql"
 )
 
-func TestMySQLStore(t *testing.T) {
+func newMySQLTestDatabase(t *testing.T) string {
+	t.Helper()
 	dsn := os.Getenv("GOGAMESERVER_TEST_MYSQL_DSN")
 	if dsn == "" {
 		t.Skip("未设置 GOGAMESERVER_TEST_MYSQL_DSN")
@@ -27,19 +28,23 @@ func TestMySQLStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close()
+	t.Cleanup(func() { admin.Close() })
 	dbName := "ggs_test_" + rand.Text()
 	if _, err := admin.ExecContext(t.Context(), "CREATE DATABASE `"+dbName+"`"); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		if _, err := admin.Exec("DROP DATABASE `" + dbName + "`"); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 
 	cfg.DBName = dbName
-	dsn = cfg.FormatDSN()
+	return cfg.FormatDSN()
+}
+
+func TestMySQLStore(t *testing.T) {
+	dsn := newMySQLTestDatabase(t)
 	if s, err := openMySQLStore(t.Context(), dsn); !errors.Is(err, errMySQLSchemaMissing) {
 		if s != nil {
 			s.Close()

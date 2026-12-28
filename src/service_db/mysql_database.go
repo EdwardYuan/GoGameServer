@@ -2,6 +2,7 @@ package service_db
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	_ "embed"
 	"errors"
@@ -9,28 +10,53 @@ import (
 	"io"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
 )
 
 const (
-	mysqlDSNEnv        = "GGS_MYSQL_DSN"
-	mysqlSchemaVersion = 1
-	mysqlStartupLimit  = 5 * time.Second
+	mysqlDSNEnv         = "GGS_MYSQL_DSN"
+	mysqlExpectedDSNEnv = "GGS_MYSQL_EXPECTED_DSN"
+	mysqlSchemaVersion  = 1
+	mysqlStartupLimit   = 5 * time.Second
 )
 
 //go:embed migrations/0001_player_profiles.sql
 var initialMySQLMigration string
 
 func openMySQLPool(dsn string, migrate bool) (*sql.DB, error) {
+	cfg, err := parseMySQLDSN(dsn, mysqlDSNEnv)
+	if err != nil {
+		return nil, err
+	}
+	return openMySQLConfig(cfg, migrate)
+}
+
+func parseMySQLDSN(dsn, env string) (*mysql.Config, error) {
 	if dsn == "" {
-		return nil, errors.New("必须设置 GGS_MYSQL_DSN")
+		return nil, fmt.Errorf("必须设置 %s", env)
 	}
 	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil || cfg.DBName == "" {
-		return nil, errors.New("GGS_MYSQL_DSN 无效或未指定数据库")
+		return nil, fmt.Errorf("%s 无效或未指定数据库", env)
 	}
+	return cfg, nil
+}
+
+func checkMySQLTarget(cfg *mysql.Config, expectedDSN string) error {
+	expected, err := parseMySQLDSN(expectedDSN, mysqlExpectedDSNEnv)
+	if err != nil {
+		return err
+	}
+	if cfg.Net != expected.Net || cfg.Addr != expected.Addr || cfg.DBName != expected.DBName {
+		return errors.New("迁移 DSN 与预期运行数据库不一致")
+	}
+	return nil
+}
+
+func openMySQLConfig(cfg *mysql.Config, migrate bool) (*sql.DB, error) {
 	// 驱动诊断可能包含服务端原始消息，部署日志只保留错误阶段和编号。
 	cfg.Logger = log.New(io.Discard, "", 0)
 	cfg.MultiStatements = migrate
@@ -68,7 +94,13 @@ func openMySQLStore(ctx context.Context, dsn string) (*mysqlStore, error) {
 
 var errMySQLSchemaMissing = errors.New("MySQL schema 未迁移，请先执行 GoGameServer migrate")
 
-func readMySQLVersion(ctx context.Context, db *sql.DB) (uint32, error) {
+type mysqlSchemaQueryer interface {
+	PingContext(context.Context) error
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func readMySQLVersion(ctx context.Context, db mysqlSchemaQueryer) (uint32, error) {
 	if err := db.PingContext(ctx); err != nil {
 		return 0, mysqlOperationError("连接 MySQL", err)
 	}
@@ -86,7 +118,7 @@ func readMySQLVersion(ctx context.Context, db *sql.DB) (uint32, error) {
 	}
 }
 
-func verifyMySQLSchema(ctx context.Context, db *sql.DB, version uint32) error {
+func verifyMySQLSchema(ctx context.Context, db mysqlSchemaQueryer, version uint32) error {
 	if version != mysqlSchemaVersion {
 		return fmt.Errorf("MySQL schema 版本不兼容：当前 %d，需要 %d", version, mysqlSchemaVersion)
 	}
@@ -100,7 +132,7 @@ func verifyMySQLSchema(ctx context.Context, db *sql.DB, version uint32) error {
 	return nil
 }
 
-func checkMySQLSchema(ctx context.Context, db *sql.DB) error {
+func checkMySQLSchema(ctx context.Context, db mysqlSchemaQueryer) error {
 	version, err := readMySQLVersion(ctx, db)
 	if err != nil {
 		return err
@@ -110,28 +142,101 @@ func checkMySQLSchema(ctx context.Context, db *sql.DB) error {
 
 // MigrateMySQL 在部署阶段显式迁移；运行中的 dbserver 不执行 DDL。
 func MigrateMySQL(ctx context.Context) error {
+	return migrateMySQLWithSettings(ctx, os.LookupEnv)
+}
+
+func migrateMySQLWithSettings(ctx context.Context, lookup func(string) (string, bool)) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return migrateMySQL(ctx, os.Getenv(mysqlDSNEnv))
+	dsn, _ := lookup(mysqlDSNEnv)
+	cfg, err := parseMySQLDSN(dsn, mysqlDSNEnv)
+	if err != nil {
+		return err
+	}
+	if expected, set := lookup(mysqlExpectedDSNEnv); set {
+		if err := checkMySQLTarget(cfg, expected); err != nil {
+			return err
+		}
+	}
+	return migrateMySQLConfig(ctx, cfg)
 }
 
 func migrateMySQL(ctx context.Context, dsn string) error {
-	db, err := openMySQLPool(dsn, true)
+	cfg, err := parseMySQLDSN(dsn, mysqlDSNEnv)
+	if err != nil {
+		return err
+	}
+	return migrateMySQLConfig(ctx, cfg)
+}
+
+func migrateMySQLConfig(ctx context.Context, cfg *mysql.Config) error {
+	db, err := openMySQLConfig(cfg, true)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	version, err := readMySQLVersion(ctx, db)
+	// Returning the dedicated connection must close its MySQL session.
+	db.SetMaxIdleConns(0)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return mysqlOperationError("连接 MySQL", err)
+	}
+	defer conn.Close()
+	lockName := mysqlMigrationLockName(cfg.DBName)
+	if err := acquireMySQLMigrationLock(ctx, conn, lockName); err != nil {
+		return err
+	}
+	defer func() {
+		releaseCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_, _ = conn.ExecContext(releaseCtx, "DO RELEASE_LOCK(?)", lockName)
+	}()
+
+	version, err := readMySQLVersion(ctx, conn)
 	if err == nil {
-		return verifyMySQLSchema(ctx, db, version)
+		return verifyMySQLSchema(ctx, conn, version)
 	}
 	if !errors.Is(err, errMySQLSchemaMissing) {
 		return err
 	}
-	if _, err := db.ExecContext(ctx, initialMySQLMigration); err != nil {
+	if err := ctx.Err(); err != nil {
 		return mysqlOperationError("执行 MySQL 迁移 0001", err)
 	}
-	return checkMySQLSchema(ctx, db)
+	if _, err := conn.ExecContext(ctx, initialMySQLMigration); err != nil {
+		return mysqlOperationError("执行 MySQL 迁移 0001", err)
+	}
+	return checkMySQLSchema(ctx, conn)
+}
+
+func mysqlMigrationLockName(database string) string {
+	digest := sha256.Sum256([]byte(strings.ToLower(database)))
+	return fmt.Sprintf("ggs:migrate:%x", digest[:24])
+}
+
+func acquireMySQLMigrationLock(ctx context.Context, conn *sql.Conn, name string) error {
+	const operation = "获取 MySQL 迁移锁"
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return mysqlOperationError(operation, err)
+		}
+		var acquired sql.NullInt64
+		if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK(?, 0)", name).Scan(&acquired); err != nil {
+			return mysqlOperationError(operation, err)
+		}
+		if !acquired.Valid || (acquired.Int64 != 0 && acquired.Int64 != 1) {
+			return errors.New("获取 MySQL 迁移锁失败：GET_LOCK 返回无效结果")
+		}
+		if acquired.Int64 == 1 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return mysqlOperationError(operation, ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 func mysqlErrorNumber(err error) uint16 {

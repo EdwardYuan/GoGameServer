@@ -67,18 +67,27 @@ func Execute() {
 
 func init() {
 	rootCmd.AddCommand(runCmd)
-	rootCmd.AddCommand(&cobra.Command{
+	var migrateEnvFile string
+	migrate := &cobra.Command{
 		Use:   "migrate",
 		Short: "使用 GGS_MYSQL_DSN 显式迁移 MySQL schema",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := service_db.MigrateMySQL(cmd.Context()); err != nil {
+			var err error
+			if cmd.Flags().Changed("env-file") {
+				err = service_db.MigrateMySQLFromEnvFile(cmd.Context(), migrateEnvFile)
+			} else {
+				err = service_db.MigrateMySQL(cmd.Context())
+			}
+			if err != nil {
 				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), "MySQL schema 已就绪")
 			return nil
 		},
-	})
+	}
+	migrate.Flags().StringVar(&migrateEnvFile, "env-file", "", "读取 MySQL 迁移环境变量的文件路径")
+	rootCmd.AddCommand(migrate)
 	// 在这里定义标志和配置设置。
 	// Cobra 支持持久标志，如果在此处定义，
 	// 它们将对整个应用全局有效。

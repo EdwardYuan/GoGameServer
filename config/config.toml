@@ -1,0 +1,32 @@
+[rabbitmq]
+url="amqp://guest:guest@localhost:5672/"
+[gameserver]
+addr="127.0.0.1"
+port="8889"
+[logingate]
+addr="127.0.0.1"
+port="8888"
+[gamegate]
+addr="127.0.0.1"
+port="8890"
+# 可选：按实例名选择已注册的 Game。未配置时，目录中必须只有一个 Game。
+# target="game_7"
+[auth]
+# 本地示例使用 demo。接入独立 Login 时改为 login 并配置验签公钥。
+mode="demo"
+# target="login_1"
+# public_key="..."
+[storage]
+# 开启存档时改为 db，并指定负责存档的实例。
+mode="off"
+# target="dbserver_1"
+[dbserver]
+# MySQL 连接由 GGS_MYSQL_DSN 提供；先执行 GoGameServer migrate。
+backend="mysql"
+# 本地演示可显式改为 backend="bbolt" 并设置 path="players.db"。
+addr="127.0.0.1"
+port="8891"
+[etcd]
+endpoints="127.0.0.1:2359"
+[proxy]
+addr="127.0.0.1:9100"
