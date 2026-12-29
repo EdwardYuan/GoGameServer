@@ -2,42 +2,79 @@
 
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 
-a simple message driven game server in go.
+GoGameServer 是一个用 Go 编写的消息驱动游戏服务端。客户端通过 TCP 连接 Gate，内部消息由 Proxy 在各服务之间转发。仓库包含登录、昵称存档和双人房间示例，可作为接入自定义玩法的起点。
 
-### Build
+## 运行架构
 
-Build with Go 1.26 or later. Generated protobuf files are kept locally.
-Install `protoc` and put `protoc-gen-go` on your `PATH`:
+```mermaid
+flowchart LR
+    Client["客户端"] <-->|TCP| Gate
+    Gate <--> Proxy
+    Proxy <--> Game
+    Proxy <--> Login
+    Proxy <--> DB
+    DB <--> MySQL
+```
+
+| 服务 | 职责 |
+| --- | --- |
+| Gate | 接收客户端 TCP 帧，从服务目录选择 Game，后续请求和断线通知发往同一 Game。 |
+| Proxy | 根据已握手的连接和目标实例转发内部消息。Game 通过它调用 Login 和 DB。 |
+| Game | 在单个业务循环中处理玩家会话、客户端消息和房间状态。 |
+| Login | 校验登录凭证并签发 Ed25519 票据，由 Game 验签。 |
+| DB（`dbserver`） | 执行玩家存档和已注册的领域存储操作。默认使用 MySQL，可手动配置 bbolt 作为演示后端。 |
+
+etcd 负责服务实例的租约注册、发现和玩家归属，不转发业务消息。五个角色由同一个二进制通过 `run <角色> <实例编号>` 分别启动；MySQL schema 由 `migrate` 子命令管理。详见[架构说明](docs/architecture.md)。
+
+## 构建与测试
+
+需要 Go 1.26+ 和 `protoc`。安装 `protoc-gen-go` 并将其安装目录加入 `PATH`（默认是 `$(go env GOPATH)/bin`，设置了 `GOBIN` 时使用该目录）：
 
 ```sh
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+gobin="$(go env GOBIN)"
+export PATH="${gobin:-$(go env GOPATH)/bin}:$PATH"
 ./scripts/build.sh
 ```
 
-To generate the Go types without building the server, run
-`./scripts/gen-proto-go.sh` before `go test ./...`.
+构建脚本会生成本地 Protobuf Go 文件，并输出 `bin/GoGameServer`。如果只运行测试：
 
-### Run
+```sh
+./scripts/gen-proto-go.sh
+go test ./...
+```
 
-Linux 本地完整环境（etcd、Proxy、Login、DB、Game、Gate）。先创建 MySQL 开发数据库并导出 `GGS_MYSQL_DSN`，详见 [MySQL 存档](docs/local-deployment.md#mysql-存档)。
+## 本地启动
+
+在 Linux 上，除了构建工具，还需要 Bash 4+、`flock`、同版本的 etcd v3 和 `etcdctl`，以及已启动的 MySQL 8.4。先创建开发数据库并导出 `GGS_MYSQL_DSN`，格式及权限见 [MySQL 存档](docs/local-deployment.md#mysql-存档)。
 
 ```sh
 ./scripts/local-stack.sh start
 ./scripts/local-stack.sh credentials
-./scripts/local-stack.sh stop
 ```
 
-依赖、端口、重启和排障说明见 [本地部署](docs/local-deployment.md)。
+`start` 会构建程序、执行数据库迁移，并启动 etcd 和五个服务。Gate 默认在 `127.0.0.1:8890` 接收 TCP 连接。可用 `credentials` 输出的 `alice`、`bob` 测试令牌发送 `Login`，随后用 `SetName` 保存昵称，或让两位玩家用 `JoinRoom` 加入同一房间。
 
-### JetBrains Open Source licenses
+停止环境：`./scripts/local-stack.sh stop`。配置、探针和排障见[本地部署](docs/local-deployment.md)。
 
-`GoGameServer` had been being developed with `GoLand` IDE under the **free JetBrains Open Source license(s)** granted by JetBrains.
+## 开发入口
+
+| 路径 | 用途 |
+| --- | --- |
+| [`src/cmd/`](src/cmd/) · [`src/run/`](src/run/) | CLI、服务组装和生命周期管理。 |
+| [`src/protocol/`](src/protocol/) · [`src/codec/`](src/codec/) · [`proto/`](proto/) | 客户端帧、内部服务帧和内部 Protobuf 定义。 |
+| [`src/service_common/`](src/service_common/) | 服务注册与发现、Proxy 连接、玩家归属等共享设施。 |
+| [`src/service_game/`](src/service_game/) · [`src/game/demo/`](src/game/demo/) | Game 消息处理器注册与示例玩法。 |
+| [`src/service_db/`](src/service_db/) | 存档后端、MySQL 迁移和领域存储操作注册。 |
+
+新增玩法时，先注册客户端 Protobuf 消息号，再在 Game 中注册对应 handler。需要持久化的领域操作在 DB 中注册，由 Game 经 Proxy 调用。完整步骤见[游戏开发指南](docs/game-development-guide.md)。
+
+## 许可证
+
+本项目采用 [MITNC-1.1](LICENSE)，属于源码可用许可（非 OSI 开源许可）。
+
+## 致谢
+
+本项目曾使用 JetBrains 提供的免费开源许可证在 GoLand 中开发。
 
 <a href="https://www.jetbrains.com/?from=gnet" target="_blank"><img src="https://resources.jetbrains.com/storage/products/company/brand/logos/jb_beam.png" width="250" align="middle"/></a>
-
-
-
-
-
-
-
