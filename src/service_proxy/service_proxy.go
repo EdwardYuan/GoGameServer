@@ -148,15 +148,19 @@ func (p *ServiceProxy) handleFrame(frame []byte, c proxyConn) gnet.Action {
 			lib.SugarLogger.Warn("Proxy 拒绝证书身份与握手实例不一致的连接")
 			return gnet.Close
 		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.Draining() || p.ServiceConnections[msg.Dst] != nil {
+			// 旧连接解绑前，同名握手不能替换当前路由。
+			return gnet.Close
+		}
 		// 先写入握手确认，再发布绑定，防止其他连接转发的业务帧抢在确认之前。
 		if err := writeProxyControl(c, pb.InternalProxySyncAck, msg.Dst, 0); err != nil {
 			lib.LogIfError(err, "Proxy handshake confirmation")
 			return gnet.Close
 		}
 		c.SetContext(msg.Dst)
-		p.mu.Lock()
 		p.ServiceConnections[msg.Dst] = c
-		p.mu.Unlock()
 		lib.SugarLogger.Infof("Proxy bound service %s", msg.Dst)
 		return gnet.None
 	}

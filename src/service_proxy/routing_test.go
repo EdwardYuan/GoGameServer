@@ -103,8 +103,20 @@ func TestProxyRouting(t *testing.T) {
 	check(game, pb.InternalProxyToGame, "gate_1", "game_1")
 
 	replacement := new(routingConn)
-	feed(replacement, syncMsg("gate_1"))
+	if feed(replacement, syncMsg("gate_1")) != gnet.Close || replacement.out.Len() != 0 {
+		t.Fatal("duplicate handshake must be rejected without acknowledgment")
+	}
+	p.OnClose(replacement, nil)
+	if feed(game, reply) != gnet.None {
+		t.Fatal("rejected duplicate must leave the original route usable")
+	}
+	check(gate, pb.InternalProxyToGate, "game_1", "gate_1")
 	p.OnClose(gate, nil)
+	replacement = new(routingConn)
+	if feed(replacement, syncMsg("gate_1")) != gnet.None {
+		t.Fatal("replacement must be accepted after the original connection closes")
+	}
+	checkControl(replacement, pb.InternalProxySyncAck, "gate_1", 0)
 	feed(game, reply)
 	check(replacement, pb.InternalProxyToGate, "game_1", "gate_1")
 	p.OnClose(replacement, nil)

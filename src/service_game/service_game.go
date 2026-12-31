@@ -141,14 +141,13 @@ func (gs *GameServer) Start() (err error) {
 			return err
 		}
 	}
-	// Game 通过 Proxy 收发消息，不直连 Gate、Login 或 DB。
-	if err = gs.proxy.Start(config.ProxyAddr); err != nil {
-		return err
-	}
-	// 与 Proxy 握手成功后再注册；Game 不监听，不公布拨号端口。
+	// 先取得实例和分区租约；未连接 Proxy 的目录候选仍不可路由。
 	info := service_common.NewServerInfo(int32(gs.Id), gs.Name, "game", config.GameServerAddr, 0)
 	info.Partition = gs.partition
 	if gs.registration, err = service_common.RegisterService(config.EtcdUrl, info); err != nil {
+		return err
+	}
+	if err = gs.proxy.Start(config.ProxyAddr); err != nil {
 		return err
 	}
 	gs.done = make(chan struct{})
@@ -166,7 +165,6 @@ func (gs *GameServer) Stop() {
 			<-gs.done
 		}
 		gs.authWorkers.Wait()
-		gs.registration.Stop()
 		if gs.ownership != nil {
 			lib.LogIfError(gs.ownership.Close(), "关闭玩家归属客户端")
 		}
@@ -177,6 +175,7 @@ func (gs *GameServer) Stop() {
 			gs.rejectDuringDrain(request.msg, request.send)
 		}
 		gs.proxy.FlushAndStop()
+		gs.registration.Stop()
 		lib.SugarLogger.Info("Service ", gs.Name, " Stopped.")
 	})
 }
