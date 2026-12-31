@@ -162,13 +162,30 @@ etcdctl user grant-role game_1 ggs-game-1
 
 Gate 同样需要自己的注册键和前缀读取权限；Proxy、Login、DB 只需要读写各自的注册键。默认本地脚本保留无需凭证的回环 etcd，供开发和回归使用。
 
-Game 还需要读写共享的玩家归属前缀，其他角色不需要：
+启用玩家会话的 Game 还需要读写自己的分区租约键和共享的玩家归属前缀，其他角色不需要。以下示例沿用 `game_1` 分区名：
 
 ```sh
+etcdctl role grant-permission ggs-game-1 readwrite game-partitions/game_1
 etcdctl role grant-permission ggs-game-1 readwrite player-owners/ --prefix
 ```
 
-同一部署的所有 Game 必须使用同一套 etcd 数据，并使用不同的实例编号。玩家归属不会随租约过期清除，迁移或备份时应保留 `player-owners/`。部署全局归属时，先停止旧版 Game，再启动已包含归属检查的实例；不能混用仍可绕过检查的旧版本。
+## 多 Game 路由与同分区重启
+
+同一部署的 Game 使用不同实例编号、同一套 etcd 数据和相同的新玩家分区列表。每个 Game 配置自己的分区。例如，`game_1` 使用：
+
+```toml
+[gameserver]
+partition = "game_1"
+partitions = ["game_1", "game_2"]
+```
+
+`game_2` 配置相同的 `partitions`，将 `partition` 改为 `"game_2"`。首次接入多 Game 时，沿用现有 `player-owners/` 中的 `game_N` 值作为逻辑分区名。单 Game 可省略这两项，默认用实例名作为唯一分区。已有归属永久保存在 `player-owners/`；新玩家按稳定玩家 ID 对排序后的分区列表做哈希分配。实例上下线不改变分配。变更列表只影响尚未登记的玩家，迁移已有玩家的归属需要另行执行。
+
+Gate 的 `[gamegate].target` 仅指定首跳 Game；留空时从在线目录轮询。首跳 Game 完成认证并查找归属；若归属在另一分区，Gate 通过受信 Proxy 将已认证玩家 ID 交给目标 Game，目标再次检查归属、读档并创建会话。成功后该连接固定到目标 Game。各 Game 应使用相同的认证策略；多 Game 升级时应一起更新 Gate、Proxy 和 Game。
+
+目标分区不可用时，登录返回 `ownership_unavailable`，或在目录尚未收敛时返回 `game_unavailable`；客户端可退避后重试。若登录结果一直未返回，Gate 在 10 秒后关闭连接，客户端应重连。分区恢复后，重连会按需从 DB 加载已提交的存档；原连接需重新登录，内存房间随旧进程终止。迁移或备份应保留 `player-owners/`。
+
+同分区重启或离线换实例前，须先确认旧进程已停止；然后让新实例以相同 `partition` 和相应 etcd 权限启动。分区租约用于防止重复注册，当前版本没有持久写入代次校验，因此不能在旧实例可能仍运行时接管，也不会自动将玩家切换到其他分区。
 
 ## Proxy 内部链路 mTLS
 

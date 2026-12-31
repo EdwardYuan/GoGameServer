@@ -77,6 +77,7 @@ func (s *ServerCommon) Observe(msg *pb.ProtoInternal, operation, outcome string,
 		"request_id", msg.RequestId, "client_seq", msg.ClientSeq, "duration_ms", elapsed.Seconds()*1000)
 }
 
+// RouteOutcome 根据路由状态返回结果
 func RouteOutcome(status pb.RouteStatus) string {
 	switch status {
 	case pb.RouteStatus_ROUTE_OK:

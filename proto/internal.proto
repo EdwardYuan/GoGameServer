@@ -19,6 +19,9 @@ message ProtoInternal {
     string OriginGate = 10;
     uint64 OriginRequestId = 11;
     string Operation = 12;
+    // 仅受信 Game 的归属回复和 Gate 的登录交接使用，不来自客户端帧。
+    string LoginPlayer = 13;
+    string LoginPartition = 14;
 }
 
 enum RouteStatus {

@@ -39,6 +39,7 @@ type GameServer struct {
 	admission    sync.Mutex
 	registration *service_common.Registration
 	ownership    *service_common.PlayerOwnership
+	partition    string
 }
 
 type proxyRequest struct {
@@ -125,7 +126,11 @@ func (gs *GameServer) Start() (err error) {
 		return err
 	}
 	if gs.sessions != nil {
-		gs.ownership, err = service_common.OpenPlayerOwnership(config.EtcdUrl, gs.Name)
+		gs.partition = config.GamePartition
+		if gs.partition == "" {
+			gs.partition = gs.Name
+		}
+		gs.ownership, err = service_common.OpenPlayerOwnership(config.EtcdUrl, gs.partition, config.GamePartitions)
 		if err != nil {
 			return fmt.Errorf("启动玩家归属客户端: %w", err)
 		}
@@ -142,6 +147,7 @@ func (gs *GameServer) Start() (err error) {
 	}
 	// 与 Proxy 握手成功后再注册；Game 不监听，不公布拨号端口。
 	info := service_common.NewServerInfo(int32(gs.Id), gs.Name, "game", config.GameServerAddr, 0)
+	info.Partition = gs.partition
 	if gs.registration, err = service_common.RegisterService(config.EtcdUrl, info); err != nil {
 		return err
 	}
@@ -156,11 +162,11 @@ func (gs *GameServer) Stop() {
 		gs.ServerCommon.Stop()
 		gs.admission.Unlock()
 		gs.cancel()
-		gs.registration.Stop()
 		if gs.done != nil {
 			<-gs.done
 		}
 		gs.authWorkers.Wait()
+		gs.registration.Stop()
 		if gs.ownership != nil {
 			lib.LogIfError(gs.ownership.Close(), "关闭玩家归属客户端")
 		}
@@ -264,6 +270,18 @@ func (gs *GameServer) replyToClient(request *pb.ProtoInternal, send func([]byte)
 	if request.AdmissionExpired() {
 		gs.Observe(request, "game_request", "deadline", started)
 		return sendRouteFailure(request, pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED, send)
+	}
+	if request.LoginPlayer != "" {
+		if gs.ownership == nil || request.LoginPartition != gs.partition ||
+			len(request.Data) != 0 || request.ClientSeq == 0 || request.RequestId == 0 {
+			return sendRouteFailure(request, pb.RouteStatus_ROUTE_UNAVAILABLE, send)
+		}
+		conn := connectionID{request.Src, request.SessionId}
+		response := gs.startLogin(conn, "", request.LoginPlayer, request.ClientSeq, request.RequestId, send)
+		if response == nil {
+			return nil
+		}
+		return sendClientMessage(conn, request.ClientSeq, response, request.RequestId, send)
 	}
 	message, err := protocol.Decode(request.Data)
 	if err != nil {

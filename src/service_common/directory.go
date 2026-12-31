@@ -106,3 +106,22 @@ func (d *Directory) Candidate(role, target string) string {
 	}
 	return candidate
 }
+
+// GameForPartition 仅返回当前目录中唯一承载该分区的 Game。
+func (d *Directory) GameForPartition(partition string) string {
+	view := d.Load()
+	if view == nil || !view.Current || partition == "" {
+		return ""
+	}
+	var candidate string
+	for name, info := range view.Services {
+		if info.Type != "game" || info.Partition != partition {
+			continue
+		}
+		if candidate != "" {
+			return ""
+		}
+		candidate = name
+	}
+	return candidate
+}

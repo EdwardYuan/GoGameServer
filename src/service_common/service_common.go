@@ -102,6 +102,8 @@ func (s *ServerCommon) LoadConfig(path string) error {
 	config.RabbitUrl = viper.GetString("rabbitmq.url")
 	config.GameServerAddr = viper.GetString("gameserver.addr")
 	config.GameServerPort = viper.GetString("gameserver.port")
+	config.GamePartition = strings.TrimSpace(viper.GetString("gameserver.partition"))
+	config.GamePartitions = viper.GetStringSlice("gameserver.partitions")
 	config.LoginGateAddr = viper.GetString("logingate.addr")
 	config.LoginGatePort = viper.GetString("logingate.port")
 	config.GameGateAddr = viper.GetString("gamegate.addr")

@@ -168,8 +168,12 @@ func TestGateGameCandidate(t *testing.T) {
 			"gate_1": {Type: "gate"},
 		},
 	})
-	if target := s.gameCandidate(); target != "" {
-		t.Fatalf("ambiguous directory selected %q", target)
+	if target := s.gameCandidate(); target != "game_7" {
+		t.Fatalf("first bootstrap Game: %q", target)
+	}
+	s.nextRequest.Add(1)
+	if target := s.gameCandidate(); target != "game_8" {
+		t.Fatalf("second bootstrap Game: %q", target)
 	}
 	s.gameTarget = "game_8"
 	if target := s.gameCandidate(); target != s.gameTarget {
@@ -178,5 +182,71 @@ func TestGateGameCandidate(t *testing.T) {
 	s.gameTarget = "gate_1"
 	if target := s.gameCandidate(); target != "" {
 		t.Fatalf("non-Game registration selected %q", target)
+	}
+}
+
+func TestGateLoginHandoff(t *testing.T) {
+	s := NewServiceGate("gate_1", 1)
+	s.gameTarget = "game_1"
+	s.directory.Store(&service_common.DiscoverySnapshot{
+		Current: true,
+		Services: map[string]service_common.ServerInfo{
+			"game_1": {Type: "game", Partition: "east"},
+			"game_2": {Type: "game", Partition: "west"},
+		},
+	})
+	conn := new(testConn)
+	s.OnOpen(conn)
+	t.Cleanup(func() { s.OnClose(conn, nil) })
+	id := conn.ctx.(uint64)
+	client := s.sessions[id]
+	var requests []*pb.ProtoInternal
+	send := func(packet []byte) error {
+		body, err := codec.ReadFrameBody(bytes.NewReader(packet))
+		if err != nil {
+			return err
+		}
+		request := new(pb.ProtoInternal)
+		if err := codec.Unmarshal(body, request); err != nil {
+			return err
+		}
+		requests = append(requests, request)
+		return nil
+	}
+	login, err := protocol.NewMessageProto(7, &sessionpb.Login{Credential: "token"}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.forwardRequest(client, id, login, send); err != nil {
+		t.Fatal(err)
+	}
+	reply := &pb.ProtoInternal{Cmd: pb.InternalProxyToGate, Dst: s.Name, Src: "game_1", SessionId: id,
+		RequestId: requests[0].RequestId + 1, ClientSeq: 7, LoginPlayer: "alice", LoginPartition: "west"}
+	s.handleProxyMessage(reply, send)
+	if len(requests) != 1 {
+		t.Fatal("accepted an uncorrelated redirect")
+	}
+	reply.RequestId--
+	s.handleProxyMessage(reply, send)
+	if len(requests) != 2 || requests[1].Dst != "game_2" || requests[1].LoginPlayer != "alice" ||
+		requests[1].RequestId != requests[0].RequestId || len(requests[1].Data) != 0 {
+		t.Fatalf("unexpected handoff: %v", requests)
+	}
+	success, err := protocol.NewMessageProto(7, &sessionpb.LoginResult{PlayerId: "alice", SessionId: 1}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply.LoginPartition, reply.LoginPlayer, reply.Data = "", "", success
+	s.handleProxyMessage(reply, send)
+	if len(conn.out) != 0 {
+		t.Fatal("bootstrap Game reply passed after handoff")
+	}
+	reply.Src = "game_2"
+	s.handleProxyMessage(reply, send)
+	if !client.bound || client.login != nil || len(conn.out) != 1 {
+		t.Fatal("target Game did not confirm binding")
+	}
+	if err := s.forwardRequest(client, id, login, send); err != nil || len(requests) != 3 || requests[2].Dst != "game_2" {
+		t.Fatalf("confirmed route did not stay pinned: %v, %v", requests, err)
 	}
 }

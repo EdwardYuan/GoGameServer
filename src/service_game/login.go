@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"GoGameServer/src/codec"
 	"GoGameServer/src/game"
 	"GoGameServer/src/pb"
 	"GoGameServer/src/service_common"
@@ -19,6 +20,7 @@ type loginAttempt struct {
 	conn             connectionID
 	order, requestID uint64
 	seq              int32
+	handoff          bool
 	send             func([]byte) error
 	ctx              context.Context
 	cancel           context.CancelFunc
@@ -26,11 +28,12 @@ type loginAttempt struct {
 }
 
 type loginResult struct {
-	loaded             *game.Profile
-	attempt            *loginAttempt
-	player             string
-	err                error
-	ownershipRejection *sessionpb.Rejection
+	loaded       *game.Profile
+	attempt      *loginAttempt
+	player       string
+	err          error
+	partition    string
+	ownershipErr error
 }
 
 func (s *playerSessions) cancelLogin(conn connectionID) {
@@ -41,11 +44,15 @@ func (s *playerSessions) cancelLogin(conn connectionID) {
 }
 
 func (gs *GameServer) beginLogin(conn connectionID, credential string, seq int32, requestID uint64, send func([]byte) error) proto.Message {
+	return gs.startLogin(conn, credential, "", seq, requestID, send)
+}
+
+func (gs *GameServer) startLogin(conn connectionID, credential, authenticated string, seq int32, requestID uint64, send func([]byte) error) proto.Message {
 	s := gs.sessions
 	if _, revoked := s.revoked[conn]; revoked {
 		return &sessionpb.Rejection{Code: "connection_replaced"}
 	}
-	if len(credential) == 0 || len(credential) > 512 {
+	if authenticated == "" && (len(credential) == 0 || len(credential) > 512) {
 		return &sessionpb.Rejection{Code: "invalid_credentials"}
 	}
 	if s.pending[conn] != nil {
@@ -59,21 +66,24 @@ func (gs *GameServer) beginLogin(conn connectionID, credential string, seq int32
 	}
 	ctx, cancel := context.WithTimeout(service_common.WithRequestOrigin(gs.ctx, conn.gate, requestID), 2*time.Second)
 	s.loginOrder++
-	a := &loginAttempt{conn: conn, order: s.loginOrder, seq: seq, requestID: requestID, send: send, ctx: ctx, cancel: cancel, started: time.Now()}
+	a := &loginAttempt{conn: conn, order: s.loginOrder, seq: seq, requestID: requestID, handoff: authenticated != "",
+		send: send, ctx: ctx, cancel: cancel, started: time.Now()}
 	s.pending[conn] = a
 	gs.authWorkers.Go(func() {
 		defer func() { <-s.slots }()
-		player, err := s.verify(ctx, credential)
+		player := authenticated
+		var err error
+		if player == "" {
+			player, err = s.verify(ctx, credential)
+		}
 		result := &loginResult{attempt: a, player: player, err: err}
 		// 用认证返回的玩家 ID 声明归属，完成前不加载存档或创建会话。
 		if gs.ownership != nil && err == nil && player != "" && len(player) <= 128 {
-			owned, err := gs.ownership.Claim(ctx, player)
-			if err != nil {
-				slog.Warn("玩家归属检查失败", "request", requestID, "error", err)
-				result.ownershipRejection = &sessionpb.Rejection{Code: "ownership_unavailable"}
-			} else if !owned {
-				result.ownershipRejection = &sessionpb.Rejection{Code: "player_owned_elsewhere"}
+			result.partition, result.ownershipErr = gs.ownership.Resolve(ctx, player, authenticated == "")
+			if result.ownershipErr != nil {
+				slog.Warn("玩家归属检查失败", "request", requestID, "error", result.ownershipErr)
 			}
+			err = result.ownershipErr
 		}
 		gs.observeIO("game_auth_execute", a.started, ctx, err)
 		// 与断线事件共用先进先出队列，已处理的断线会使迟到结果失效。
@@ -94,8 +104,10 @@ func (gs *GameServer) finishLogin(result *loginResult) error {
 	expired := !time.Now().Before(deadline) || a.ctx.Err() != nil || errors.Is(result.err, context.DeadlineExceeded)
 	var response proto.Message
 	switch {
-	case result.ownershipRejection != nil:
-		response = result.ownershipRejection
+	case gs.ownership != nil && !gs.registration.Current():
+		response = &sessionpb.Rejection{Code: "ownership_unavailable"}
+	case result.ownershipErr != nil:
+		response = &sessionpb.Rejection{Code: "ownership_unavailable"}
 	case result.loaded != nil:
 		if expired || result.err != nil {
 			slog.Warn("登录加载存档失败", "player", result.player, "request", a.requestID, "timeout", expired, "error", result.err)
@@ -112,6 +124,26 @@ func (gs *GameServer) finishLogin(result *loginResult) error {
 		response = &sessionpb.Rejection{Code: "auth_busy"}
 	case result.err != nil || result.player == "" || len(result.player) > 128:
 		response = &sessionpb.Rejection{Code: "auth_unavailable"}
+	case result.partition != "" && result.partition != gs.partition:
+		if a.handoff {
+			response = &sessionpb.Rejection{Code: "ownership_unavailable"}
+			break
+		}
+		if gs.sessions.connected[a.conn] != nil {
+			response = &sessionpb.Rejection{Code: "connection_already_bound"}
+			break
+		}
+		delete(gs.sessions.pending, a.conn)
+		a.cancel()
+		packet, err := codec.EncodeMessage(&pb.ProtoInternal{
+			Cmd: pb.InternalGameToProxy, Dst: a.conn.gate, SessionId: a.conn.id,
+			RequestId: a.requestID, ClientSeq: a.seq,
+			LoginPlayer: result.player, LoginPartition: result.partition,
+		})
+		if err != nil {
+			return err
+		}
+		return a.send(packet)
 	default:
 		session := gs.sessions.players[result.player]
 		if gs.store != nil && (session == nil || !time.Now().Before(session.expires)) {

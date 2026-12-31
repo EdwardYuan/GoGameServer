@@ -22,11 +22,12 @@ const (
 // Registration 拥有一个服务 key 及其 etcd 客户端。
 // 服务停止时必须调用 Stop；对 nil 调用是安全的。
 type Registration struct {
-	client *clientv3.Client
-	key    string
-	value  string
-	cancel context.CancelFunc
-	done   chan struct{}
+	client       *clientv3.Client
+	key          string
+	value        string
+	partitionKey string
+	cancel       context.CancelFunc
+	done         chan struct{}
 	// 由启动路径拥有，之后仅由 run 独占使用。
 	lease   clientv3.LeaseID
 	current atomic.Bool
@@ -47,6 +48,9 @@ func RegisterService(endpoint string, info ServerInfo) (*Registration, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &Registration{client: cli, key: ServiceKey(info.Name), value: value, cancel: cancel, done: make(chan struct{})}
+	if info.Type == "game" && info.Partition != "" {
+		r.partitionKey = "game-partitions/" + info.Partition
+	}
 	startup, finish := context.WithTimeout(ctx, registrationTimeout)
 	replies, stopStream, err := r.connect(startup, ctx)
 	finish()
@@ -131,15 +135,18 @@ func (r *Registration) claim(ctx context.Context) error {
 		return err
 	}
 	r.lease = lease.ID
-	resp, err := r.client.Txn(ctx).
-		If(clientv3.Compare(clientv3.Version(r.key), "=", 0)).
-		Then(clientv3.OpPut(r.key, r.value, clientv3.WithLease(r.lease))).
-		Commit()
+	checks := []clientv3.Cmp{clientv3.Compare(clientv3.Version(r.key), "=", 0)}
+	puts := []clientv3.Op{clientv3.OpPut(r.key, r.value, clientv3.WithLease(r.lease))}
+	if r.partitionKey != "" {
+		checks = append(checks, clientv3.Compare(clientv3.Version(r.partitionKey), "=", 0))
+		puts = append(puts, clientv3.OpPut(r.partitionKey, r.key, clientv3.WithLease(r.lease)))
+	}
+	resp, err := r.client.Txn(ctx).If(checks...).Then(puts...).Commit()
 	if err != nil {
 		return err
 	}
 	if !resp.Succeeded {
-		return errors.New("同名注册已存在")
+		return errors.New("同名服务或 Game 分区已注册")
 	}
 	return nil
 }
