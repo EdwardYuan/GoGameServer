@@ -35,6 +35,7 @@ type GameServer struct {
 	done            chan struct{}
 
 	stopOnce     sync.Once
+	businessRPC  bool
 	admission    sync.Mutex
 	registration *service_common.Registration
 	ownership    *service_common.PlayerOwnership
@@ -60,7 +61,7 @@ func NewGameServer(_name string, id int) *GameServer {
 		cancel:       cancel,
 	}
 	gs.proxy = service_common.NewProxyLink(gs.Name, func(msg *pb.ProtoInternal, send func([]byte) error) {
-		if msg.Cmd == pb.InternalAuthResponse || msg.Cmd == pb.InternalProfileResponse || msg.Cmd == pb.InternalRouteFailure {
+		if msg.Cmd == pb.InternalAuthResponse || msg.Cmd == pb.InternalProfileResponse || msg.Cmd == pb.InternalBusinessResponse || msg.Cmd == pb.InternalRouteFailure {
 			gs.rpc.receive(msg)
 			return
 		}
@@ -129,7 +130,7 @@ func (gs *GameServer) Start() (err error) {
 			return fmt.Errorf("启动玩家归属客户端: %w", err)
 		}
 	}
-	if gs.loginService != nil || gs.store != nil {
+	if gs.loginService != nil || gs.store != nil || gs.businessRPC {
 		gs.rpc.observer = gs.ServerCommon
 		if err = gs.rpc.start(gs.Name, config.EtcdUrl, gs.proxy.Send); err != nil {
 			return err

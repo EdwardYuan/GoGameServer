@@ -67,7 +67,7 @@ flowchart TB
     CMD --> RUN["src/run<br/>角色组装、信号退出、健康探针、指标"]
     RUN --> GATE["src/service_gate"]
     RUN --> PROXY["src/service_proxy"]
-    RUN --> GAME["src/service_game + src/game/demo"]
+    RUN --> GAME["src/service_game"]
     RUN --> LOGIN["src/service_login"]
     RUN --> DB["src/service_db"]
     GATE --> COMMON["src/service_common<br/>ProxyLink / Directory / Registration<br/>PlayerOwnership / Listener / Metrics / mTLS"]
@@ -86,7 +86,7 @@ flowchart TB
 ```
 
 - **协议分两层**：客户端到 Gate 使用 TCP 长度前缀 + `protocol` 客户端消息帧；Gate↔Proxy↔Game/Login/DB 使用 `codec` 的 `ProtoInternal` 服务帧信封，携带 `Cmd`、目标/来源实例、`RequestId`、截止时间和客户端载荷。
-- **业务扩展入口**：先在 `protocol` 注册 Protobuf 消息号，再在 Game 启动前用 `RegisterClientHandler` / `RegisterPlayerHandler` 注册；`src/game/demo` 注册了 `Person` 回显、`AddressBook` 和双人房间示例。
+- **业务扩展入口**：先在 `protocol` 注册 Protobuf 消息号，再在 Game 启动前用 `RegisterClientHandler` / `RegisterPlayerHandler` 注册。`src/game/demo` 保留 `Person` 回显和 `AddressBook`；双人房间验证由 [`examples/rooms`](../examples/rooms/) 提供。
 - **持久化扩展入口**：DB 在启动前通过 `RegisterStorageOperation` 注册操作名、允许来源和处理器；Game 通过 `CallStorageOperation` 与类型化客户端经现有 Proxy 链路调用，不直接接触 SQL。
 
 ## 3. 登录、认证、归属与首次读档
@@ -177,6 +177,6 @@ flowchart LR
 - **生产存储**：MySQL 为默认后端，`GoGameServer migrate` 使用 `GGS_MYSQL_DSN` 执行版本化迁移；`dbserver` 在启动时检查连接、schema 版本和表可读后才会连接 Proxy 与注册 etcd，失败不接流量也不回退。迁移与运行分别使用部署注入的凭证环境，不写入仓库。
 - **安全**：etcd 可启用 TLS 与服务端认证，私有 CA 通过 `GGS_ETCD_CA_FILE` 注入；Proxy 内部链路可通过 `GGS_PROXY_TLS=mtls` 启用双向 TLS，并校验证书 URI SAN 与握手声明的实例名一致。客户端到 Gate 的 TCP 链路默认不加密。
 - **存活、就绪与停机**：`/livez` 反映 HTTP 探针可响应；`/readyz` 还要求未处于摘流、etcd 租约确认有效、本地监听与 Proxy 链路就绪，以及各自依赖候选可用。`SIGTERM` 触发摘流并撤销注册；停止顺序为 Gate → Game → DB/Login → Proxy → etcd，已受理的在途请求由各服务按自身排空窗口尽力完成。
-- **协议扩展**：先在 `protocol` 注册 Protobuf 类型和消息号，再在 Game 注册 handler；需要登录态、房间或定向推送时可参考[双人房间示例](../src/game/demo/rooms.go)。
+- **协议扩展**：先在 `protocol` 注册 Protobuf 类型和消息号，再在 Game 注册 handler；需要登录态、房间或定向推送时可参考[双人房间示例](../examples/rooms/rooms.go)。
 
 相关文档：[本地部署](local-deployment.md) 。

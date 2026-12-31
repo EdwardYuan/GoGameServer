@@ -1,7 +1,6 @@
-package demo
+package rooms
 
 import (
-	"context"
 	"slices"
 
 	gamepb "GoGameServer/src/game/pb"
@@ -19,17 +18,6 @@ type room struct {
 type rooms struct {
 	byID     map[string]*room
 	byPlayer map[string]*room
-}
-
-func verifyLocalPlayer(_ context.Context, credential string) (string, error) {
-	switch credential {
-	case "local-alice":
-		return "alice", nil
-	case "local-bob":
-		return "bob", nil
-	default:
-		return "", service_game.ErrInvalidCredentials
-	}
 }
 
 func RegisterRooms(server *service_game.GameServer, verify service_game.VerifyIdentity) error {

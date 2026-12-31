@@ -2,6 +2,8 @@
 package demo
 
 import (
+	"context"
+
 	gamepb "GoGameServer/src/game/pb"
 	"GoGameServer/src/service_game"
 	"google.golang.org/protobuf/proto"
@@ -15,7 +17,19 @@ func Register(server *service_game.GameServer) error {
 	if err := server.RegisterClientHandler(gamepb.MsgIDAddressBook, listContacts); err != nil {
 		return err
 	}
-	return RegisterRooms(server, verifyLocalPlayer)
+	return nil
+}
+
+// VerifyLocalPlayer 校验本地演示使用的固定凭证。
+func VerifyLocalPlayer(_ context.Context, credential string) (string, error) {
+	switch credential {
+	case "local-alice":
+		return "alice", nil
+	case "local-bob":
+		return "bob", nil
+	default:
+		return "", service_game.ErrInvalidCredentials
+	}
 }
 
 func echoPerson(body proto.Message) (proto.Message, error) {

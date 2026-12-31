@@ -16,6 +16,7 @@ fi
 protoc -I=./proto --go_out=./src/pb --go_opt=paths=source_relative ./proto/internal.proto
 protoc -I=./src/game/pb --go_out=./src/game/pb --go_opt=paths=source_relative \
   ./src/game/pb/person.proto ./src/game/pb/room.proto
+protoc -I=./examples/text --go_out=./examples/text --go_opt=paths=source_relative ./examples/text/text.proto
 protoc -I=./src/service_game/sessionpb --go_out=./src/service_game/sessionpb --go_opt=paths=source_relative \
   ./src/service_game/sessionpb/session.proto
 

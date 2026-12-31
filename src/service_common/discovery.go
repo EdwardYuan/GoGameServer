@@ -207,6 +207,11 @@ func decodeDiscoveryRecord(kv *mvccpb.KeyValue, name string, scoped bool) (*Serv
 		}
 		return info, nil
 	default:
+		if info.Business && info.Type != "" && info.Port == 0 && info.Weight >= 0 && info.Weight <= 100 {
+			if suffix, ok := strings.CutPrefix(name, info.Type+"_"); ok && suffix != "" {
+				return info, nil
+			}
+		}
 		return nil, fmt.Errorf("unknown service type %q", info.Type)
 	}
 }

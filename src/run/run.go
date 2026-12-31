@@ -22,12 +22,25 @@ import (
 	"go.uber.org/zap"
 )
 
+type Server interface {
+	service_common.Service
+	Ready() bool
+	WriteRequestMetrics(io.Writer)
+}
+
+type ServiceFactory func(name string, id int) (Server, error)
+
 // StartServer 按现有 CLI 格式启动服务，并在前台等待退出信号。
 func StartServer(ctx context.Context, args []string) error {
 	return StartServerWithHealth(ctx, args, "")
 }
 
 func StartServerWithHealth(ctx context.Context, args []string, healthAddr string) error {
+	return StartConfiguredServer(ctx, args, healthAddr, nil)
+}
+
+// StartConfiguredServer 允许应用为指定角色提供自己的服务组装方式。
+func StartConfiguredServer(ctx context.Context, args []string, healthAddr string, factories map[string]ServiceFactory) error {
 	if len(args) != 3 || args[0] != "run" {
 		return fmt.Errorf("用法: GoGameServer run <服务类型> <实例编号>")
 	}
@@ -40,11 +53,7 @@ func StartServerWithHealth(ctx context.Context, args []string, healthAddr string
 	defer stop()
 	serviceName := fmt.Sprintf(serviceType+"_%d", serviceIdx)
 	// 初始化全局变量
-	var Svr interface {
-		service_common.Service
-		Ready() bool
-		WriteRequestMetrics(io.Writer)
-	}
+	var Svr Server
 	// 初始化全局变量
 	global.Init(serviceName)
 	// 获取本地IP地址
@@ -55,23 +64,33 @@ func StartServerWithHealth(ctx context.Context, args []string, healthAddr string
 	// 记录服务启动日志
 	lib.Log(zap.InfoLevel, "starting "+serviceType, nil)
 	// 根据服务类型创建对应的服务实例
-	switch serviceType {
-	case "game":
-		server := service_game.NewGameServer(serviceName, serviceIdx)
-		if err := demo.Register(server); err != nil {
-			return fmt.Errorf("注册 %s 的示例业务: %w", serviceName, err)
+	if factory := factories[serviceType]; factory != nil {
+		Svr, err = factory(serviceName, serviceIdx)
+		if err != nil {
+			return fmt.Errorf("组装 %s: %w", serviceName, err)
 		}
-		Svr = server
-	case "login":
-		Svr = service_login.NewServer(serviceName, serviceIdx)
-	case "dbserver":
-		Svr = service_db.NewServiceDB(serviceName, serviceIdx)
-	case "gate":
-		Svr = service_gate.NewServiceGate(serviceName, serviceIdx)
-	case "proxy":
-		Svr = service_proxy.NewServiceProxy(serviceName, serviceIdx)
-	default:
-		return fmt.Errorf("未知服务类型: %s", serviceType)
+	} else {
+		switch serviceType {
+		case "game":
+			server := service_game.NewGameServer(serviceName, serviceIdx)
+			if err := demo.Register(server); err != nil {
+				return fmt.Errorf("注册 %s 的业务处理器: %w", serviceName, err)
+			}
+			if err := server.EnableSessions(demo.VerifyLocalPlayer, nil); err != nil {
+				return fmt.Errorf("启用 %s 的玩家会话: %w", serviceName, err)
+			}
+			Svr = server
+		case "login":
+			Svr = service_login.NewServer(serviceName, serviceIdx)
+		case "dbserver":
+			Svr = service_db.NewServiceDB(serviceName, serviceIdx)
+		case "gate":
+			Svr = service_gate.NewServiceGate(serviceName, serviceIdx)
+		case "proxy":
+			Svr = service_proxy.NewServiceProxy(serviceName, serviceIdx)
+		default:
+			return fmt.Errorf("未知服务类型: %s", serviceType)
+		}
 	}
 	probe, err := startProbe(ctx, healthAddr, Svr.Ready, func(w io.Writer) {
 		Svr.WriteRequestMetrics(w)

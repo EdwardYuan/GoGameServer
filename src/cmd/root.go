@@ -32,6 +32,7 @@ import (
 var cfgFile string
 var cpuprofile string
 var healthAddr string
+var serviceFactories map[string]run.ServiceFactory
 
 var rootCmd = &cobra.Command{
 	Use:   "GoGameServer",
@@ -55,13 +56,19 @@ var runCmd = &cobra.Command{
 			pprof.StartCPUProfile(f)
 			defer pprof.StopCPUProfile()
 		}
-		return run.StartServerWithHealth(cmd.Context(), append([]string{"run"}, args...), healthAddr)
+		return run.StartConfiguredServer(cmd.Context(), append([]string{"run"}, args...), healthAddr, serviceFactories)
 	},
 }
 
 // Execute 将所有子命令添加到 rootCmd 并正确设置标志。
 // 该函数由 main.main() 调用，且只需对 rootCmd 执行一次。
 func Execute() {
+	ExecuteWithServices(nil)
+}
+
+// ExecuteWithServices 使用应用提供的服务工厂启动命令行。
+func ExecuteWithServices(factories map[string]run.ServiceFactory) {
+	serviceFactories = factories
 	cobra.CheckErr(rootCmd.Execute())
 }
 

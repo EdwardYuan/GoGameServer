@@ -78,7 +78,7 @@ stop_stack() {
 
 build_server() {
   require_commands go
-  "$root/scripts/build.sh" "$state/GoGameServer"
+  "$root/scripts/build.sh" "$state/GoGameServer" ./examples
 }
 
 load_credentials() {

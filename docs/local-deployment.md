@@ -33,7 +33,7 @@ export PATH="$(go env GOPATH)/bin:$PATH" # 设置了 GOBIN 时改用该目录
 
 服务启动失败时，脚本会回收已启动的进程，并输出对应日志路径。如果停止超时，进程记录会被保留，可以根据日志排查后再次运行 `stop`。脚本生成的令牌和签名密钥仅供本机测试；当前 TCP 未启用 TLS。
 
-手动运行时仍可使用 `./scripts/build.sh` 和示例 `bin/config/config.toml`。各角色共用 `GoGameServer --config <配置路径> --cpuprofile= run <角色> <实例编号>`。手动使用 bbolt 时须显式设置 `[dbserver].backend = "bbolt"` 和 `[dbserver].path = "players.db"`；相对路径以 DB 进程工作目录为准。
+手动运行房间或文本示例时使用 `./scripts/build.sh ./bin/GoGameServer ./examples` 和示例 `bin/config/config.toml`。直接运行 `./scripts/build.sh` 构建的是框架入口。各角色共用 `GoGameServer --config <配置路径> --cpuprofile= run <角色> <实例编号>`。手动使用 bbolt 时须显式设置 `[dbserver].backend = "bbolt"` 和 `[dbserver].path = "players.db"`；相对路径以 DB 进程工作目录为准。
 
 ## MySQL 存档
 
@@ -120,6 +120,32 @@ curl -i http://127.0.0.1:9205/readyz
 
 `/metrics` 的 `ggs_queue_depth` 在各进程分别表示 Gate 的 Proxy 发送队列、Game 的业务队列、DB 的存储队列深度。`ggs_request_stages_total` 按 `operation` 和 `outcome` 统计 `overloaded`、`deadline` 等结果；`ggs_request_stage_duration_seconds_total` 提供 `game_queue_wait`、`game_auth_execute`、`game_storage_execute`、`db_queue_wait`、`db_load`、`db_save`、`db_storage_execute` 的累计时长。MySQL 另暴露 `ggs_db_pool_wait_total`、`ggs_db_pool_wait_seconds_total` 和 `ggs_db_pool_in_use`。容量是部署基线，延迟分位数与最终容量使用压测结果确定。
 
+## 多 Gate 入口
+
+[`config/haproxy-gate.cfg`](../config/haproxy-gate.cfg) 是长 TCP 入口示例。两个 Gate 使用相同的 etcd、Proxy 和 Game 配置，各自使用独立实例号、`gamegate.port`（示例为 `8891`、`8892`）以及 `--health-addr`（示例为 `127.0.0.1:9891`、`127.0.0.1:9892`）。客户端连 HAProxy 的 `8890`，后端按最少连接分配；容量不同可调整 `weight`。
+
+计划摘流时，先在入口将 Gate 后端置为 `drain`，停止分配新 TCP 连接；已有连接保持在原 Gate，等到部署约定的宽限期后再向 Gate 发送 `SIGTERM`。示例的管理套接字目录 `/run/haproxy` 须由部署流程创建并授权给 HAProxy，摘流命令为 `echo 'set server gates/gate_1 state drain' | socat - UNIX-CONNECT:/run/haproxy/gate-admin.sock`。Gate 停止受理、就绪探针返回 503，并为已转发请求保留最多约 2.25 秒回包窗口。HAProxy 就绪检查走各 Gate 的 `/readyz`；健康检查失败时已有连接继续保留。
+
+## 无状态业务服务试点
+
+构建 `./examples` 后，使用该二进制启动已注册示例路由的 Proxy，再在同一套 etcd 和 Proxy 上启动两个文本规范化实例：
+
+```sh
+./GoGameServer run text 1 --health-addr 127.0.0.1:9901
+GGS_TEXT_WEIGHT=2 ./GoGameServer run text 2 --health-addr 127.0.0.1:9902
+```
+
+该示例没有客户端协议命令。业务接入时在 Game 启动前调用 `EnableBusinessRPC()`，在有界工作协程中通过 `examples/text` 包的 `NormalizeText(ctx, game, request)` 发起带截止时间的调用。这个示例客户端使用框架的 `GameServer.CallBusiness`。实例通过 etcd 租约注册为 `text_N`；相同权重轮询，不同权重按其比例分配。Game 仅从已同步目录选址，Proxy 另检查当前连接和操作权限，只接受绑定为 `game_*` 的连接发起 `text.normalize`；生产部署沿用下节的 Proxy mTLS，避免其他进程冒充受信角色。
+
+`SIGTERM` 后实例停止受理，撤销 etcd 租约，并处理尚未过期的已入队请求。目录收敛前，调用方可能仍选中旧实例；Proxy 不可达、容量拒绝或明确未开始的过期请求可用 `errors.Is(err, service_game.ErrBusinessNotDelivered)` 判断。入队发送后未收到可靠结果则归为 `ErrBusinessResultUnknown`。业务拒绝由 `TextNormalizeResponse.Rejection` 返回。调用不会自动换实例重试。
+
+可使用专用 etcd 运行集成验收：
+
+```sh
+GOGAMESERVER_TEST_ETCD_ENDPOINT=127.0.0.1:2379 \
+  go test -race ./examples/text -run TestBusinessRPCWithEtcd -count=1
+```
+
 ## etcd TLS 与访问控制
 
 手动部署时，将 `[etcd].endpoints` 设为 `https://<etcd 主机>:2379`。注册和发现都会校验证书及主机名，最低支持 TLS 1.2。默认使用系统信任库；使用私有 CA 时，在服务进程设置 `GGS_ETCD_CA_FILE`，指向 CA 的 PEM 文件。
@@ -151,6 +177,6 @@ etcdctl role grant-permission ggs-game-1 readwrite player-owners/ --prefix
 | 进程 | 证书要求 |
 | --- | --- |
 | Proxy | `serverAuth`；DNS 或 IP SAN 必须匹配 `[proxy].addr` 的主机部分。 |
-| Gate、Game、Login、DB | `clientAuth`；唯一的 URI SAN 必须是 `spiffe://gogameserver/service/<实例名>`，如 `spiffe://gogameserver/service/game_1`。 |
+| Gate、Game、Login、DB、Text | `clientAuth`；唯一的 URI SAN 必须是 `spiffe://gogameserver/service/<实例名>`，如 `spiffe://gogameserver/service/game_1`。 |
 
 Proxy 验证客户端证书后，还会核对 URI SAN 与应用握手声明的实例名。每个内部端口只使用一种传输模式；启用 mTLS 后，不接受明文握手。证书配置不完整时服务启动失败，更新证书后需重启对应进程。开发环境未设置这些变量时继续使用原有回环 TCP。此设置不影响客户端到 Gate 的 TCP 协议和 HTTP 探针。

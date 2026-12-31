@@ -3,6 +3,7 @@ package service_common
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"time"
 )
@@ -12,6 +13,35 @@ type Directory struct {
 	atomic.Pointer[DiscoverySnapshot]
 	cancel context.CancelFunc
 	done   chan struct{}
+}
+
+// RoundRobin selects one leased endpoint. A stale directory admits no calls.
+func (d *Directory) RoundRobin(role string, sequence uint64) string {
+	view := d.Load()
+	if view == nil || !view.Current {
+		return ""
+	}
+	var names []string
+	var total uint64
+	for name, info := range view.Services {
+		if info.Type == role {
+			names = append(names, name)
+			total += uint64(max(1, info.Weight))
+		}
+	}
+	if total == 0 {
+		return ""
+	}
+	slices.Sort(names)
+	slot := sequence % total
+	for _, name := range names {
+		weight := uint64(max(1, view.Services[name].Weight))
+		if slot < weight {
+			return name
+		}
+		slot -= weight
+	}
+	return ""
 }
 
 func (d *Directory) Start(endpoint string) error {

@@ -103,6 +103,9 @@ func (lg *LoginGate) LoadConfig(path string) error {
 	return lg.ServerCommon.LoadConfig(path)
 }
 
+// handleDelivery 演示如何按 Content-Type 解码 AMQP 消息并确认投递。
+// JSON 和 Protobuf 分支使用 Person 作为示例载荷，只记录解码结果。
+// 登录凭证校验和票据签发由 server.go 中的 Server 负责。
 func (lg *LoginGate) handleDelivery(msg amqp.Delivery) {
 	switch msg.ContentType {
 	case "json":
@@ -117,7 +120,7 @@ func (lg *LoginGate) handleDelivery(msg amqp.Delivery) {
 		}
 		lib.Log(zapcore.DebugLevel, fmt.Sprintln(p), nil)
 	case "protobuf":
-		// AMQP 示例：消息体为游戏契约里的 Person（src/game/pb）
+		// Protobuf 分支复用游戏协议中的 Person 作为示例载荷。
 		var p1 gamepb.Person
 		if err := proto.Unmarshal(msg.Body, &p1); err != nil {
 			lib.Log(zapcore.DebugLevel, "proto unmarshal msg error", err)

@@ -15,11 +15,13 @@ const ServiceKeyPrefix = "services/"
 // ServerInfo 是写入 etcd 的服务注册信息。
 // IP 和 Port 是公布的地址，不代表已建立的连接。Port 为 0 表示无监听端口。
 type ServerInfo struct {
-	Id   int32  `json:"id"`
-	Name string `json:"name"`
-	Type string `json:"type"`
-	IP   string `json:"ip"`
-	Port int32  `json:"port"`
+	Id       int32  `json:"id"`
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	IP       string `json:"ip"`
+	Port     int32  `json:"port"`
+	Weight   int    `json:"weight,omitempty"`   // 0 表示默认权重 1。
+	Business bool   `json:"business,omitempty"` // 业务端点不公布监听端口。
 }
 
 func NewServerInfo(id int32, name string, serviceType string, ip string, port int32) ServerInfo {

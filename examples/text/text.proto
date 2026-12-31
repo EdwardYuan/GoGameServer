@@ -1,0 +1,14 @@
+syntax = "proto3";
+package example.text;
+
+option go_package = "GoGameServer/examples/text";
+
+message TextNormalizeRequest {
+    string text = 1;
+}
+
+message TextNormalizeResponse {
+    string text = 1;
+    // 非空表示业务拒绝，区别于传输或受理失败。
+    string rejection = 2;
+}

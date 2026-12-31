@@ -20,6 +20,9 @@ var ErrDownstreamBusy = errors.New("内部服务未受理：容量已满")
 // ErrStorageResultUnknown means a write may already have committed.
 var ErrStorageResultUnknown = errors.New("存储操作结果未知")
 
+var ErrBusinessResultUnknown = errors.New("业务 RPC 结果未知")
+var ErrBusinessNotDelivered = errors.New("业务 RPC 未送达")
+
 const maxStorageInFlight = 16
 
 // 同一 Game 的 Login 和 DB 调用共用请求编号与服务目录。
@@ -31,17 +34,21 @@ type serviceRPC struct {
 	calls     sync.Map
 	observer  *service_common.ServerCommon
 	storage   chan struct{}
+	business  chan struct{}
+	balance   sync.Map // 逻辑服务名 -> *atomic.Uint64
 }
 
 type pendingCall struct {
-	target   string
-	response int32
-	reply    chan *pb.ProtoInternal
+	target    string
+	operation string
+	response  int32
+	reply     chan *pb.ProtoInternal
 }
 
 func (c *serviceRPC) start(game, endpoint string, send func([]byte) error) error {
 	c.game, c.send = game, send
 	c.storage = make(chan struct{}, maxStorageInFlight)
+	c.business = make(chan struct{}, 16)
 	// 新进程从随机编号起步，避免重启前的迟到响应匹配到新请求。
 	var seed [8]byte
 	rand.Read(seed[:])
@@ -55,7 +62,8 @@ func (c *serviceRPC) receive(msg *pb.ProtoInternal) {
 		return
 	}
 	call := v.(*pendingCall)
-	if msg.Dst != c.game || msg.Src != call.target || (msg.Cmd != call.response && msg.Cmd != pb.InternalRouteFailure) {
+	if msg.Dst != c.game || msg.Src != call.target || msg.Operation != call.operation ||
+		(msg.Cmd != call.response && msg.Cmd != pb.InternalRouteFailure) {
 		return
 	}
 	select {
@@ -65,20 +73,28 @@ func (c *serviceRPC) receive(msg *pb.ProtoInternal) {
 }
 
 func (c *serviceRPC) call(ctx context.Context, target string, cmd, response int32, data []byte, mayWrite bool) ([]byte, error) {
+	return c.callOperation(ctx, target, cmd, response, data, mayWrite, "")
+}
+
+func (c *serviceRPC) callOperation(ctx context.Context, target string, cmd, response int32, data []byte, mayWrite bool, operation string) ([]byte, error) {
 	deadline, ok := ctx.Deadline()
 	if !ok || ctx.Err() != nil {
 		return nil, context.DeadlineExceeded
 	}
 	id := c.next.Add(1)
-	msg := &pb.ProtoInternal{Cmd: cmd, Src: c.game, Dst: target, RequestId: id, DeadlineUnixMilli: deadline.UnixMilli(), Data: data}
+	msg := &pb.ProtoInternal{Cmd: cmd, Src: c.game, Dst: target, RequestId: id, DeadlineUnixMilli: deadline.UnixMilli(), Data: data, Operation: operation}
 	service_common.SetRequestOrigin(ctx, msg)
 	started := time.Now()
 	outcome := "encode_error"
 	defer func() { c.observer.Observe(msg, "game_rpc", outcome, started) }()
-	if cmd == pb.InternalProfileRequest {
+	slots := c.storage
+	if operation != "" {
+		slots = c.business
+	}
+	if cmd == pb.InternalProfileRequest || operation != "" {
 		select {
-		case c.storage <- struct{}{}:
-			defer func() { <-c.storage }()
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
 		default:
 			outcome = "overloaded"
 			return nil, ErrDownstreamBusy
@@ -88,7 +104,7 @@ func (c *serviceRPC) call(ctx context.Context, target string, cmd, response int3
 	if err != nil {
 		return nil, err
 	}
-	call := &pendingCall{target, response, make(chan *pb.ProtoInternal, 1)}
+	call := &pendingCall{target, operation, response, make(chan *pb.ProtoInternal, 1)}
 	c.calls.Store(id, call)
 	defer c.calls.Delete(id)
 	if err = c.send(packet); err != nil {
@@ -97,6 +113,9 @@ func (c *serviceRPC) call(ctx context.Context, target string, cmd, response int3
 			return nil, ErrDownstreamBusy
 		}
 		outcome = "send_error"
+		if operation != "" {
+			return nil, errors.Join(ErrBusinessNotDelivered, err)
+		}
 		return nil, err
 	}
 	select {
@@ -104,6 +123,9 @@ func (c *serviceRPC) call(ctx context.Context, target string, cmd, response int3
 		outcome = "canceled"
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			outcome = "deadline"
+		}
+		if operation != "" {
+			return nil, errors.Join(ErrBusinessResultUnknown, ctx.Err())
 		}
 		if mayWrite {
 			return nil, errors.Join(ErrStorageResultUnknown, ctx.Err())
@@ -115,12 +137,18 @@ func (c *serviceRPC) call(ctx context.Context, target string, cmd, response int3
 			return nil, ErrDownstreamBusy
 		}
 		if reply.Status == pb.RouteStatus_ROUTE_RESULT_UNKNOWN {
+			if operation != "" {
+				return nil, ErrBusinessResultUnknown
+			}
 			return nil, ErrStorageResultUnknown
 		}
 		if reply.Status == pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED {
 			return nil, context.DeadlineExceeded
 		}
 		if reply.Cmd != response || reply.Status != pb.RouteStatus_ROUTE_OK {
+			if operation != "" {
+				return nil, ErrBusinessNotDelivered
+			}
 			return nil, errors.New("内部服务不可用")
 		}
 		return reply.Data, nil

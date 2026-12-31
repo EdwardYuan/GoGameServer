@@ -23,6 +23,8 @@ const (
 	InternalAuthResponse
 	InternalProfileRequest
 	InternalProfileResponse
+	InternalBusinessRequest
+	InternalBusinessResponse
 )
 
 // RouteFailure 构造业务处理开始前的请求拒绝响应。
@@ -32,6 +34,7 @@ func RouteFailure(request *ProtoInternal, status RouteStatus) *ProtoInternal {
 		SessionId: request.SessionId, RequestId: request.RequestId,
 		ClientSeq: request.ClientSeq, Status: status,
 		OriginGate: request.OriginGate, OriginRequestId: request.OriginRequestId,
+		Operation: request.Operation,
 	}
 }
 

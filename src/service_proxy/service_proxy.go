@@ -1,6 +1,7 @@
 package service_proxy
 
 import (
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -27,6 +28,8 @@ type ServiceProxy struct {
 	listener           service_common.Listener
 	tlsListener        proxyTLSListener
 	registration       *service_common.Registration
+	businessOperations map[string]string
+	businessRoles      map[string]struct{}
 }
 
 type routedMessage struct {
@@ -48,7 +51,28 @@ func NewServiceProxy(_name string, id int) *ServiceProxy {
 		ServerCommon:       service_common.NewServerCommon(_name, id),
 		forward:            make(chan routedMessage, lib.MaxMessageCount),
 		ServiceConnections: make(map[string]proxyConn, lib.MaxGameServerCount),
+		businessOperations: make(map[string]string),
+		businessRoles:      make(map[string]struct{}),
 	}
+}
+
+// RegisterBusinessOperation 在启动前配置允许 Game 调用的操作和目标服务。
+func (p *ServiceProxy) RegisterBusinessOperation(role, operation string) error {
+	if role == "" || strings.ContainsAny(role, "_/") || serviceTypeFromName(role+"_1") != "" ||
+		operation == "" || p.businessOperations[operation] != "" {
+		return fmt.Errorf("业务路由无效或重复：%q → %q", operation, role)
+	}
+	p.businessOperations[operation] = role
+	p.businessRoles[role] = struct{}{}
+	return nil
+}
+
+func (p *ServiceProxy) routingRole(name string) string {
+	role, suffix, ok := strings.Cut(name, "_")
+	if _, registered := p.businessRoles[role]; ok && registered && suffix != "" {
+		return role
+	}
+	return serviceTypeFromName(name)
 }
 
 func (p *ServiceProxy) Start() (err error) {
@@ -115,8 +139,9 @@ func (p *ServiceProxy) handleFrame(frame []byte, c proxyConn) gnet.Action {
 	}
 	name, _ := c.Context().(string)
 	if msg.Cmd == pb.InternalProxySync {
-		role := serviceTypeFromName(msg.Dst)
-		if p.Draining() || name != "" || (role != "gate" && role != "game" && role != "login" && role != "dbserver") {
+		role := p.routingRole(msg.Dst)
+		_, business := p.businessRoles[role]
+		if p.Draining() || name != "" || (role != "gate" && role != "game" && role != "login" && role != "dbserver" && !business) {
 			return gnet.Close
 		}
 		if peer, ok := c.(*proxyTLSConn); ok && !peer.matchesService(msg.Dst) {
@@ -171,12 +196,21 @@ func (p *ServiceProxy) handleFrame(frame []byte, c proxyConn) gnet.Action {
 		srcRole, dstRole = "game", "dbserver"
 	case pb.InternalProfileResponse:
 		srcRole, dstRole = "dbserver", "game"
+	case pb.InternalBusinessRequest, pb.InternalBusinessResponse:
+		service := p.businessOperations[msg.Operation]
+		if service == "" || msg.RequestId == 0 || name == "" {
+			return gnet.Close
+		}
+		srcRole, dstRole = "game", service
+		if msg.Cmd == pb.InternalBusinessResponse {
+			srcRole, dstRole = service, "game"
+		}
 	case pb.InternalCloseClient, pb.InternalRouteFailure:
 		srcRole, dstRole = "game", "gate"
 	default:
 		return gnet.Close
 	}
-	if serviceTypeFromName(name) != srcRole || serviceTypeFromName(msg.Dst) != dstRole {
+	if p.routingRole(name) != srcRole || p.routingRole(msg.Dst) != dstRole {
 		return gnet.Close
 	}
 	p.mu.RLock()
@@ -188,7 +222,8 @@ func (p *ServiceProxy) handleFrame(frame []byte, c proxyConn) gnet.Action {
 	}
 	// 以当前有效连接绑定的服务名作为来源，不使用对端填写的 Src。
 	msg.Src = name
-	correlated := (msg.Cmd == pb.InternalProxyToGame || msg.Cmd == pb.InternalAuthRequest || msg.Cmd == pb.InternalProfileRequest) && msg.RequestId != 0
+	correlated := (msg.Cmd == pb.InternalProxyToGame || msg.Cmd == pb.InternalAuthRequest ||
+		msg.Cmd == pb.InternalProfileRequest || msg.Cmd == pb.InternalBusinessRequest) && msg.RequestId != 0
 	if correlated && msg.AdmissionExpired() {
 		p.Observe(msg, "proxy_route", "deadline", started)
 		return rejectRoute(c, msg, pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED)
