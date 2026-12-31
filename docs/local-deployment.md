@@ -2,7 +2,7 @@
 
 使用 Linux、Bash 4+、util-linux 的 `flock`、Go 1.26+、`protoc`、`protoc-gen-go`，以及同版本的 etcd v3 和 `etcdctl`。将工具所在目录加入 `PATH`。本地脚本使用已启动的 MySQL 8.4，不需要 RabbitMQ 或 Redis。
 
-先在 MySQL 中创建本地开发数据库，并导出 `GGS_MYSQL_DSN`（格式及权限见 [MySQL 存档](#mysql-存档)）。`start` 和 `restart` 都会在启动服务前执行 schema 迁移。如果运行账号没有迁移权限，另行导出 `GGS_MYSQL_MIGRATION_DSN`，作为实际连接和建表的配置；未设置时，迁移使用 `GGS_MYSQL_DSN`。两套 DSN 必须指向相同的 MySQL 网络协议、地址、端口（如适用）和数据库。本地脚本会在执行 DDL 前校验目标，不一致时终止迁移。
+首次启动前运行[本地 MySQL 初始化](#本地-mysql-初始化)，并导出运行和迁移 DSN。`start` 和 `restart` 都会在启动服务前执行 schema 迁移；如果已有开发库，仍可直接提供 DSN。未设置 `GGS_MYSQL_MIGRATION_DSN` 时，迁移使用 `GGS_MYSQL_DSN`。两套 DSN 必须指向相同的 MySQL 网络协议、地址、端口（如适用）和数据库。本地脚本会在执行 DDL 前校验目标，不一致时终止迁移。
 
 ```sh
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
@@ -39,11 +39,28 @@ export PATH="$(go env GOPATH)/bin:$PATH" # 设置了 GOBIN 时改用该目录
 
 `dbserver` 默认使用 MySQL 8.4，`[dbserver].backend` 可省略或设为 `"mysql"`。Game 启用 `[storage].mode = "db"`，并按需设定 `[storage].target = "dbserver_1"`。
 
-先创建空数据库，再用部署环境提供 `GGS_MYSQL_DSN`，格式为 Go MySQL 驱动 DSN，例如 `用户:密码@tcp(主机:3306)/库名?tls=true`。迁移进程应使用有建表、写入版本记录和校验 schema 权限的账号；运行中的 `dbserver` 仅需要读取 `schema_version`，以及读写 `player_profiles`（`SELECT`、`INSERT`、`UPDATE`）。
+### 本地 MySQL 初始化
 
-### 手动迁移（从环境变量文件读取）
+在已启动、可通过 `127.0.0.1` 访问的 MySQL 8.4 实例上，使用 `mysql_config_editor` 为管理员配置登录路径。管理员需能创建库、创建账号和授权。先导出 `GGS_LOCAL_MYSQL_MIGRATION_PASSWORD` 和 `GGS_LOCAL_MYSQL_RUNTIME_PASSWORD`，使用两个不同的开发密码（16–64 位字母、数字或下划线）。
 
-本地脚本的 `start` 和 `restart` 已自动迁移。手动部署时，先在仓库外创建权限为 `0600` 的 `mysql-migrate.env`，并填入实际 DSN：
+```sh
+mysql_config_editor set --login-path=ggs-local-admin --user=root --password
+./scripts/build.sh
+./scripts/init-local-mysql.sh
+
+database="${GGS_LOCAL_MYSQL_DATABASE:-ggs_dev}"
+target="tcp(127.0.0.1:${GGS_LOCAL_MYSQL_PORT:-3306})/$database"
+export GGS_MYSQL_MIGRATION_DSN="${database}_migrate:${GGS_LOCAL_MYSQL_MIGRATION_PASSWORD}@$target"
+export GGS_MYSQL_DSN="${database}_run:${GGS_LOCAL_MYSQL_RUNTIME_PASSWORD}@$target"
+```
+
+脚本创建开发库和两个仅限回环访问的专用账号，再调用 `GoGameServer migrate`，最后给运行账号授予表级权限。初始化可用同一组参数重复执行；已有账号的密码不会被修改，轮换须由管理员显式完成。可通过 `GGS_LOCAL_MYSQL_DATABASE` 和 `GGS_LOCAL_MYSQL_PORT` 覆盖默认库名 `ggs_dev` 和端口 `3306`。
+
+### 生产部署与手动迁移
+
+生产由部署流程预建库、创建专用账号并注入凭证。顺序为预建库和迁移授权 → 执行 `migrate` → 运行授权 → 启动 DB 并等待就绪 → 接入流量。迁移账号需要 `player_profiles` 和 `schema_version` 的 `CREATE`、`SELECT`，另需 `schema_version` 的 `INSERT`。运行账号只需 `schema_version` 的 `SELECT`，以及 `player_profiles` 的 `SELECT`、`INSERT`、`UPDATE`。
+
+可在仓库外创建权限为 `0600` 的 `mysql-migrate.env`，填入 Go MySQL 驱动格式的 DSN（生产按部署配置启用 TLS）：
 
 ```dotenv
 GGS_MYSQL_DSN=migrator:password@tcp(127.0.0.1:3306)/ggs
@@ -65,22 +82,19 @@ GGS_MYSQL_EXPECTED_DSN=runtime:password@tcp(127.0.0.1:3306)/ggs
 ./bin/GoGameServer --config bin/config/config.toml --cpuprofile= run dbserver 1
 ```
 
-`migrate` 使用内置迁移，当前版本已就绪时可重复执行。同一数据库上的迁移命令会串行执行，等待锁的时间计入 30 秒超时。各部署流程都应通过此命令迁移，直接执行的 DDL 不受锁保护。MySQL 的多条 DDL 不在同一事务内，迁移中断后应检查残留表和版本记录再恢复。`dbserver` 在连接及 schema 检查通过前不会连接 Proxy 或注册 etcd；失败时退出，不回退到 bbolt。
+当前框架 schema 为 v1，DB 启动要求版本精确匹配。未来升级 schema 时，默认先摘流并排空旧 DB，再迁移和启动新版；若要滚动发布，须事先验证旧进程继续运行、重启和回滚在过渡期的兼容性。`dbserver` 在连接及 schema 检查通过前不会连接 Proxy 或注册 etcd；失败时退出，不回退到 bbolt。
+
+同一数据库上的迁移命令会串行执行，等待锁计入 30 秒超时。MySQL 多条 DDL 不在同一事务内，恢复步骤如下：
+
+1. 保持流量关闭，确认指向正确实例，备份当前数据库。用 `SELECT version FROM schema_version WHERE id = 1` 检查版本（表或记录可能尚不存在），对照 `src/service_db/migrations/` 下的 SQL，用 `SHOW CREATE TABLE` 核对已存在的表和约束。
+2. 若表定义一致，只缺少后续表或版本记录，用原迁移账号再次执行 `GoGameServer migrate`。建表可重放，每一步都在检查表后才记录版本。若定义不一致，先按备份和迁移文件修复或恢复到已知版本，再重试；不要通过手改版本记录跳过迁移。
+3. 确认迁移成功、版本为 1，使用运行账号启动 DB，等待就绪后恢复流量。
 
 默认连接池最多 8 个连接、保留最多 4 个空闲连接，连接最长使用 5 分钟。启动检查限时 5 秒；DSN 的 `timeout`、`readTimeout`、`writeTimeout` 默认也为 5 秒，可在 DSN 中覆盖。
 
 本地存储和迁移集成测试：给测试专用 MySQL 实例设置 `GOGAMESERVER_TEST_MYSQL_DSN`，执行 `go test -race ./src/service_db -run '^(TestMySQLStore|TestMySQLMigration)$' -count=1`。测试账号需要创建和删除临时库、建表及创建触发器的权限。Go CI 使用 MySQL 8.4 服务容器运行相同测试。
 
-### 完整进程验收
-
-在 Linux 上将 `etcd` v3 加入 `PATH`，并为专用 MySQL 8.4 实例设置 `GOGAMESERVER_TEST_MYSQL_DSN`。测试账号需能创建和删除临时库、执行迁移及重命名临时库内的表。验收自行选择本地端口、创建并清理独立数据库，使用独立 Login 签发认证票据。
-
-```sh
-./scripts/gen-proto-go.sh
-GOGAMESERVER_MYSQL_E2E=1 go test -race ./src/run -run '^TestMySQLPersistenceE2E$' -count=1 -v
-```
-
-验收通过 Gate 的 TCP 客户端执行登录、读档、改名和重连，重启 Game、DB 后复用原 MySQL 库。测试还检查表暂时不可用时的错误与恢复，以及领域操作的类型化结果、调用权限和未注册操作拒绝。测试处理器仅在验收进程中注册；Go CI 会运行此验收。
+完整的 Gate → Proxy → Game → DB/MySQL 真实进程自动验收仍是发布门槛；当前测试覆盖 MySQL 迁移和存档。
 
 ## 存活、就绪与停机
 

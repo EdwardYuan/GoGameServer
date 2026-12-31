@@ -19,17 +19,17 @@ import (
 // DB 只接受 Proxy 转来的 Game 请求。单个工作协程按接收顺序执行事务。
 type ServiceDB struct {
 	*service_common.ServerCommon
-	store        profileStore
-	link         *service_common.ProxyLink
-	registration *service_common.Registration
-	mu           sync.Mutex
-	queue        chan dbJob
-	done         chan struct{}
-	runCtx       context.Context
-	cancelRun    context.CancelFunc
-	stopOnce     sync.Once
-	operations   map[string]storageOperation
-	started      bool
+	store          profileStore
+	link           *service_common.ProxyLink
+	registration   *service_common.Registration
+	mu             sync.Mutex
+	queue          chan dbJob
+	done           chan struct{}
+	runCtx         context.Context
+	cancelRun      context.CancelFunc
+	stopOnce       sync.Once
+	operations     map[string]storageOperation
+	started        bool
 }
 
 type dbJob struct {

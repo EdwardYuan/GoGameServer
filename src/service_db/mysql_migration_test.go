@@ -101,7 +101,8 @@ func TestMySQLMigration(t *testing.T) {
 			assertMySQLMigrationEmpty(t, db)
 			// 模拟前一个持锁进程在等待期间完成迁移。
 			if tc.holderMigrates {
-				if _, err := holder.ExecContext(ctx, initialMySQLMigration); err != nil {
+				if _, err := holder.ExecContext(ctx, initialMySQLMigration+`
+					INSERT INTO schema_version (id, version) VALUES (1, 1);`); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -112,6 +113,37 @@ func TestMySQLMigration(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertMySQLMigrationComplete(t, db)
+		})
+	}
+	for _, tc := range []struct {
+		name, ddl string
+	}{
+		{"interrupted first table", strings.SplitN(initialMySQLMigration, ";", 2)[0]},
+		{"interrupted before v1 marker", initialMySQLMigration},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dsn := newMySQLTestDatabase(t)
+			db := openMySQLMigrationTestDB(t, dsn)
+			ctx := t.Context()
+			if _, err := db.ExecContext(ctx, tc.ddl); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, "INSERT INTO player_profiles VALUES ('existing', '原名', 7)"); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkMySQLSchema(ctx, db); err == nil {
+				t.Fatal("未完成迁移时不得启动")
+			}
+			for range 2 {
+				if err := migrateMySQL(ctx, dsn); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertMySQLMigrationComplete(t, db)
+			var revision uint64
+			if err := db.QueryRowContext(ctx, "SELECT revision FROM player_profiles WHERE player_id = 'existing'").Scan(&revision); err != nil || revision != 7 {
+				t.Fatalf("迁移应保留 v1 存档，revision=%d: %v", revision, err)
+			}
 		})
 	}
 	t.Run("timeout", func(t *testing.T) {

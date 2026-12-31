@@ -128,7 +128,7 @@ func TestMySQLStore(t *testing.T) {
 		}
 	})
 	t.Run("incompatible_schema", func(t *testing.T) {
-		if _, err := store.db.ExecContext(t.Context(), "UPDATE schema_version SET version = 2 WHERE id = 1"); err != nil {
+		if _, err := store.db.ExecContext(t.Context(), "UPDATE schema_version SET version = ? WHERE id = 1", mysqlSchemaVersion+1); err != nil {
 			t.Fatal(err)
 		}
 		if s, err := openMySQLStore(t.Context(), dsn); err == nil {

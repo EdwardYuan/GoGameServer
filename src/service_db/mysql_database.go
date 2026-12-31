@@ -94,6 +94,7 @@ func openMySQLStore(ctx context.Context, dsn string) (*mysqlStore, error) {
 }
 
 var errMySQLSchemaMissing = errors.New("MySQL schema 未迁移，请先执行 GoGameServer migrate")
+var errMySQLVersionMissing = errors.New("MySQL schema 缺少版本记录，请检查迁移是否中断")
 
 type mysqlSchemaQueryer interface {
 	PingContext(context.Context) error
@@ -111,7 +112,7 @@ func readMySQLVersion(ctx context.Context, db mysqlSchemaQueryer) (uint32, error
 	case mysqlErrorNumber(err) == 1146:
 		return 0, errMySQLSchemaMissing
 	case errors.Is(err, sql.ErrNoRows):
-		return 0, errors.New("MySQL schema 缺少版本记录，请检查迁移是否中断")
+		return 0, errMySQLVersionMissing
 	case err != nil:
 		return 0, mysqlOperationError("读取 MySQL schema 版本", err)
 	default:
@@ -119,10 +120,7 @@ func readMySQLVersion(ctx context.Context, db mysqlSchemaQueryer) (uint32, error
 	}
 }
 
-func verifyMySQLSchema(ctx context.Context, db mysqlSchemaQueryer, version uint32) error {
-	if version != mysqlSchemaVersion {
-		return fmt.Errorf("MySQL schema 版本不兼容：当前 %d，需要 %d", version, mysqlSchemaVersion)
-	}
+func verifyMySQLProfileTable(ctx context.Context, db mysqlSchemaQueryer) error {
 	rows, err := db.QueryContext(ctx, "SELECT player_id, name, revision FROM player_profiles LIMIT 0")
 	if err == nil {
 		err = rows.Close()
@@ -138,7 +136,14 @@ func checkMySQLSchema(ctx context.Context, db mysqlSchemaQueryer) error {
 	if err != nil {
 		return err
 	}
-	return verifyMySQLSchema(ctx, db, version)
+	if version != mysqlSchemaVersion {
+		return incompatibleMySQLVersion(version)
+	}
+	return verifyMySQLProfileTable(ctx, db)
+}
+
+func incompatibleMySQLVersion(version uint32) error {
+	return fmt.Errorf("MySQL schema 版本不兼容：当前 %d，需要 %d", version, mysqlSchemaVersion)
 }
 
 // MigrateMySQL 在部署阶段显式迁移；运行中的 dbserver 不执行 DDL。
@@ -194,17 +199,26 @@ func migrateMySQLConfig(ctx context.Context, cfg *mysql.Config) error {
 	}()
 
 	version, err := readMySQLVersion(ctx, conn)
-	if err == nil {
-		return verifyMySQLSchema(ctx, conn, version)
-	}
-	if !errors.Is(err, errMySQLSchemaMissing) {
+	switch {
+	case errors.Is(err, errMySQLSchemaMissing), errors.Is(err, errMySQLVersionMissing):
+		// An earlier attempt may have committed DDL without recording v1.
+	case err != nil:
 		return err
+	case version == mysqlSchemaVersion:
+		return verifyMySQLProfileTable(ctx, conn)
+	default:
+		return incompatibleMySQLVersion(version)
 	}
-	if err := ctx.Err(); err != nil {
-		return mysqlOperationError("执行 MySQL 迁移 0001", err)
-	}
+
 	if _, err := conn.ExecContext(ctx, initialMySQLMigration); err != nil {
 		return mysqlOperationError("执行 MySQL 迁移 0001", err)
+	}
+	if err := verifyMySQLProfileTable(ctx, conn); err != nil {
+		return err
+	}
+	// DDL implicitly commits. Record v1 only after the tables exist.
+	if _, err := conn.ExecContext(ctx, "INSERT INTO schema_version (id, version) VALUES (1, ?)", mysqlSchemaVersion); err != nil {
+		return mysqlOperationError("执行 MySQL 迁移 0001：写入版本", err)
 	}
 	return checkMySQLSchema(ctx, conn)
 }
