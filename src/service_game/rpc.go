@@ -14,6 +14,14 @@ import (
 	"GoGameServer/src/service_common"
 )
 
+// ErrDownstreamBusy means the request was rejected before execution.
+var ErrDownstreamBusy = errors.New("内部服务未受理：容量已满")
+
+// ErrStorageResultUnknown means a write may already have committed.
+var ErrStorageResultUnknown = errors.New("存储操作结果未知")
+
+const maxStorageInFlight = 16
+
 // 同一 Game 的 Login 和 DB 调用共用请求编号与服务目录。
 type serviceRPC struct {
 	game      string
@@ -22,6 +30,7 @@ type serviceRPC struct {
 	next      atomic.Uint64
 	calls     sync.Map
 	observer  *service_common.ServerCommon
+	storage   chan struct{}
 }
 
 type pendingCall struct {
@@ -32,6 +41,7 @@ type pendingCall struct {
 
 func (c *serviceRPC) start(game, endpoint string, send func([]byte) error) error {
 	c.game, c.send = game, send
+	c.storage = make(chan struct{}, maxStorageInFlight)
 	// 新进程从随机编号起步，避免重启前的迟到响应匹配到新请求。
 	var seed [8]byte
 	rand.Read(seed[:])
@@ -54,7 +64,7 @@ func (c *serviceRPC) receive(msg *pb.ProtoInternal) {
 	}
 }
 
-func (c *serviceRPC) call(ctx context.Context, target string, cmd, response int32, data []byte) ([]byte, error) {
+func (c *serviceRPC) call(ctx context.Context, target string, cmd, response int32, data []byte, mayWrite bool) ([]byte, error) {
 	deadline, ok := ctx.Deadline()
 	if !ok || ctx.Err() != nil {
 		return nil, context.DeadlineExceeded
@@ -65,6 +75,15 @@ func (c *serviceRPC) call(ctx context.Context, target string, cmd, response int3
 	started := time.Now()
 	outcome := "encode_error"
 	defer func() { c.observer.Observe(msg, "game_rpc", outcome, started) }()
+	if cmd == pb.InternalProfileRequest {
+		select {
+		case c.storage <- struct{}{}:
+			defer func() { <-c.storage }()
+		default:
+			outcome = "overloaded"
+			return nil, ErrDownstreamBusy
+		}
+	}
 	packet, err := codec.EncodeMessage(msg)
 	if err != nil {
 		return nil, err
@@ -73,6 +92,10 @@ func (c *serviceRPC) call(ctx context.Context, target string, cmd, response int3
 	c.calls.Store(id, call)
 	defer c.calls.Delete(id)
 	if err = c.send(packet); err != nil {
+		if errors.Is(err, service_common.ErrProxyQueueFull) {
+			outcome = "overloaded"
+			return nil, ErrDownstreamBusy
+		}
 		outcome = "send_error"
 		return nil, err
 	}
@@ -82,9 +105,18 @@ func (c *serviceRPC) call(ctx context.Context, target string, cmd, response int3
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			outcome = "deadline"
 		}
+		if mayWrite {
+			return nil, errors.Join(ErrStorageResultUnknown, ctx.Err())
+		}
 		return nil, ctx.Err()
 	case reply := <-call.reply:
 		outcome = service_common.RouteOutcome(reply.Status)
+		if reply.Status == pb.RouteStatus_ROUTE_OVERLOADED {
+			return nil, ErrDownstreamBusy
+		}
+		if reply.Status == pb.RouteStatus_ROUTE_RESULT_UNKNOWN {
+			return nil, ErrStorageResultUnknown
+		}
 		if reply.Status == pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED {
 			return nil, context.DeadlineExceeded
 		}

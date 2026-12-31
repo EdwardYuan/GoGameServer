@@ -54,7 +54,8 @@ func (gs *GameServer) beginLogin(conn connectionID, credential string, seq int32
 	select {
 	case s.slots <- struct{}{}:
 	default:
-		return &sessionpb.Rejection{Code: "auth_unavailable"}
+		gs.Observe(nil, "game_auth_admission", "overloaded", time.Now())
+		return &sessionpb.Rejection{Code: "auth_busy"}
 	}
 	ctx, cancel := context.WithTimeout(service_common.WithRequestOrigin(gs.ctx, conn.gate, requestID), 2*time.Second)
 	s.loginOrder++
@@ -74,6 +75,7 @@ func (gs *GameServer) beginLogin(conn connectionID, credential string, seq int32
 				result.ownershipRejection = &sessionpb.Rejection{Code: "player_owned_elsewhere"}
 			}
 		}
+		gs.observeIO("game_auth_execute", a.started, ctx, err)
 		// 与断线事件共用先进先出队列，已处理的断线会使迟到结果失效。
 		select {
 		case gs.recvChan <- proxyRequest{login: result}:
@@ -106,6 +108,8 @@ func (gs *GameServer) finishLogin(result *loginResult) error {
 		response = &sessionpb.Rejection{Code: "auth_timeout"}
 	case errors.Is(result.err, ErrInvalidCredentials):
 		response = &sessionpb.Rejection{Code: "invalid_credentials"}
+	case errors.Is(result.err, ErrDownstreamBusy):
+		response = &sessionpb.Rejection{Code: "auth_busy"}
 	case result.err != nil || result.player == "" || len(result.player) > 128:
 		response = &sessionpb.Rejection{Code: "auth_unavailable"}
 	default:
@@ -136,18 +140,20 @@ func (gs *GameServer) finishLogin(result *loginResult) error {
 
 // 认证成功后单独计时，加载完成前不创建 Agent 或绑定连接。
 func (gs *GameServer) loadProfile(a *loginAttempt, id string) bool {
-	s := gs.sessions
 	select {
-	case s.slots <- struct{}{}:
+	case gs.profileSlots <- struct{}{}:
 	default:
+		gs.Observe(nil, "game_storage_admission", "overloaded", time.Now())
 		return false
 	}
 	a.cancel()
 	ctx, cancel := context.WithTimeout(service_common.WithRequestOrigin(gs.ctx, a.conn.gate, a.requestID), storageTimeout)
 	a.ctx, a.cancel = ctx, cancel
 	gs.authWorkers.Go(func() {
-		defer func() { <-s.slots }()
+		defer func() { <-gs.profileSlots }()
+		started := time.Now()
 		p, err := gs.store.Load(ctx, id)
+		gs.observeIO("game_storage_execute", started, ctx, err)
 		select {
 		case gs.recvChan <- proxyRequest{login: &loginResult{attempt: a, player: id, loaded: &p, err: err}}:
 		case <-gs.ctx.Done():

@@ -56,7 +56,8 @@ func (gs *GameServer) EnableSessions(verify VerifyIdentity, onExpire func(string
 		return fmt.Errorf("session verifier missing or already configured")
 	}
 	gs.pendingProfiles = make(map[string]*profileJob)
-	gs.profileResults = make(chan *profileJob, 64)
+	gs.profileResults = make(chan *profileJob, maxStorageInFlight)
+	gs.profileSlots = make(chan struct{}, maxStorageInFlight)
 	gs.sessions = &playerSessions{
 		pending: make(map[connectionID]*loginAttempt), slots: make(chan struct{}, 64),
 		verify: verify, onExpire: onExpire,

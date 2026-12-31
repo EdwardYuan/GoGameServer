@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"GoGameServer/src/game"
 	"GoGameServer/src/pb"
@@ -55,15 +56,18 @@ func (s *ServiceDB) runStorageOperation(ctx context.Context, j dbJob, req *pb.Pr
 		j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
 		return
 	}
+	started := time.Now()
 	payload, err := op.handle(ctx, s.store, req.Payload)
-	if errors.Is(err, context.DeadlineExceeded) {
-		j.reply(pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED, nil)
-		return
-	}
 	if err != nil {
-		j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
+		outcome := "error"
+		if errors.Is(err, context.DeadlineExceeded) {
+			outcome = "deadline"
+		}
+		s.Observe(j.msg, "db_storage_execute", outcome, started)
+		j.reply(pb.RouteStatus_ROUTE_RESULT_UNKNOWN, nil)
 		return
 	}
+	s.Observe(j.msg, "db_storage_execute", "ok", started)
 	j.replyMessage(&pb.ProfileResponse{Operation: req.Operation, Payload: payload})
 }
 

@@ -234,6 +234,11 @@ func (s *ServiceGate) forwardRequest(client *clientConnection, id uint64, data [
 	switch {
 	case errors.Is(err, service_common.ErrProxyQueueFull):
 		s.Observe(request, "gate_forward", "overloaded", started)
+		if newRoute {
+			client.game.Store(nil)
+		}
+		client.reject(header.Seq, "game_overloaded")
+		return nil
 	case err != nil:
 		s.Observe(request, "gate_forward", "send_error", started)
 	default:
@@ -269,6 +274,8 @@ func (s *ServiceGate) ConnectionCount() int {
 	defer s.sessionsMu.RUnlock()
 	return len(s.sessions)
 }
+
+func (s *ServiceGate) QueueDepth() int { return s.proxy.QueueDepth() }
 
 func (s *ServiceGate) Run() {
 	<-s.CloseChan

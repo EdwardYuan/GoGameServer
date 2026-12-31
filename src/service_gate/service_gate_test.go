@@ -9,6 +9,7 @@ import (
 	"GoGameServer/src/pb"
 	"GoGameServer/src/protocol"
 	"GoGameServer/src/service_common"
+	"GoGameServer/src/service_game/sessionpb"
 	gnet "github.com/panjf2000/gnet/v2"
 )
 
@@ -133,9 +134,14 @@ func TestGateClientFramingAndSessionRouting(t *testing.T) {
 	}
 	a.out = nil
 	a.in = bytes.Clone(wire)
-	if s.forwardTraffic(a, func([]byte) error { return service_common.ErrProxyQueueFull }) != gnet.Close {
-		t.Fatal("a full queue must close the source connection")
+	if s.forwardTraffic(a, func([]byte) error { return service_common.ErrProxyQueueFull }) != gnet.None || len(a.in) != 0 || len(a.out) != 1 {
+		t.Fatal("a full queue must reject the request and retain the source connection")
 	}
+	rejected, err := protocol.Decode(a.out[0][protocol.TCPPrefixSize:])
+	if err != nil || rejected.Seq != 7 || rejected.Body.(*sessionpb.Rejection).Code != "game_overloaded" {
+		t.Fatalf("wrong overload response: %v, %v", rejected, err)
+	}
+	a.out = nil
 	reply := &pb.ProtoInternal{
 		Cmd: pb.InternalProxyToGate, Src: game, Dst: s.Name, SessionId: a.ctx.(uint64), Data: inner,
 	}

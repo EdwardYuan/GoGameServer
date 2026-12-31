@@ -64,7 +64,7 @@ func (c *loginClient) verify(ctx context.Context, credential string) (string, er
 		return "", err
 	}
 	deadline, _ := ctx.Deadline()
-	data, err = c.rpc.call(ctx, login, pb.InternalAuthRequest, pb.InternalAuthResponse, data)
+	data, err = c.rpc.call(ctx, login, pb.InternalAuthRequest, pb.InternalAuthResponse, data, false)
 	if err != nil {
 		return "", err
 	}

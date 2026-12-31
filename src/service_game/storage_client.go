@@ -50,14 +50,14 @@ func (c *storageClient) request(ctx context.Context, req *pb.ProfileRequest) (ga
 		return zero, err
 	}
 	if res.PlayerId != req.PlayerId {
-		return zero, errors.New("存档响应无效")
+		return zero, invalidStorageResponse(req.Save)
 	}
 	if res.Conflict {
 		return zero, game.ErrConflict
 	}
 	if (res.Revision == 0) != (res.Name == "") || len(res.Name) > 96 ||
 		req.Save && (req.ExpectedRevision == math.MaxUint64 || res.Revision != req.ExpectedRevision+1 || res.Name != req.Name) {
-		return zero, errors.New("存档响应内容不匹配")
+		return zero, invalidStorageResponse(req.Save)
 	}
 	return game.Profile{Name: res.Name, Revision: res.Revision}, nil
 }
@@ -80,7 +80,10 @@ func (gs *GameServer) CallStorageOperation(ctx context.Context, operation string
 	if err != nil {
 		return err
 	}
-	return proto.Unmarshal(reply.Payload, res)
+	if err := proto.Unmarshal(reply.Payload, res); err != nil {
+		return errors.Join(ErrStorageResultUnknown, err)
+	}
+	return nil
 }
 
 func (c *storageClient) exchange(ctx context.Context, req *pb.ProfileRequest) (*pb.ProfileResponse, error) {
@@ -91,13 +94,21 @@ func (c *storageClient) exchange(ctx context.Context, req *pb.ProfileRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	data, err = c.rpc.call(ctx, c.target, pb.InternalProfileRequest, pb.InternalProfileResponse, data)
+	data, err = c.rpc.call(ctx, c.target, pb.InternalProfileRequest, pb.InternalProfileResponse, data, req.Save || req.Operation != "")
 	if err != nil {
 		return nil, err
 	}
 	var res pb.ProfileResponse
 	if proto.Unmarshal(data, &res) != nil || res.Operation != req.Operation {
-		return nil, errors.New("存储响应无效")
+		return nil, invalidStorageResponse(req.Save || req.Operation != "")
 	}
 	return &res, nil
+}
+
+func invalidStorageResponse(mayWrite bool) error {
+	err := errors.New("存储响应无效")
+	if mayWrite {
+		return errors.Join(ErrStorageResultUnknown, err)
+	}
+	return err
 }

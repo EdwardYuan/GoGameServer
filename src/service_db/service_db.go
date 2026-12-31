@@ -3,6 +3,8 @@ package service_db
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"sync"
 	"time"
@@ -60,9 +62,13 @@ func (s *ServiceDB) Start() (err error) {
 	if err = codec.SetDefaultCodecScheme(codec.CodecSchemeProtobuf); err != nil {
 		return err
 	}
-	if s.store, err = openProfileStore(config.DBBackend, config.DBPath); err != nil {
+	store, err := openProfileStore(config.DBBackend, config.DBPath)
+	if err != nil {
 		return err
 	}
+	s.mu.Lock()
+	s.store = store
+	s.mu.Unlock()
 	s.done = make(chan struct{})
 	s.runCtx, s.cancelRun = context.WithCancel(context.Background())
 	go s.Run()
@@ -128,20 +134,41 @@ func (s *ServiceDB) Ready() bool {
 
 func (s *ServiceDB) QueueDepth() int { return len(s.queue) }
 
+func (s *ServiceDB) WriteRequestMetrics(w io.Writer) {
+	s.ServerCommon.WriteRequestMetrics(w)
+	s.mu.Lock()
+	store, ok := s.store.(*mysqlStore)
+	s.mu.Unlock()
+	if ok {
+		stats := store.db.Stats()
+		fmt.Fprintf(w, "# TYPE ggs_db_pool_wait_total counter\nggs_db_pool_wait_total %d\n", stats.WaitCount)
+		fmt.Fprintf(w, "# TYPE ggs_db_pool_wait_seconds_total counter\nggs_db_pool_wait_seconds_total %g\n", stats.WaitDuration.Seconds())
+		fmt.Fprintf(w, "# TYPE ggs_db_pool_in_use gauge\nggs_db_pool_in_use %d\n", stats.InUse)
+	}
+}
+
 func (s *ServiceDB) receive(msg *pb.ProtoInternal, send func([]byte) error) {
 	if msg.Cmd != pb.InternalProfileRequest || msg.Dst != s.Name || msg.RequestId == 0 {
 		return
 	}
 	j := dbJob{msg: msg, send: send, server: s.ServerCommon, started: time.Now()}
+	if msg.AdmissionExpired() {
+		s.Observe(msg, "db_admission", "deadline", j.started)
+		j.reply(pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED, nil)
+		return
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.Draining() {
+		s.mu.Unlock()
 		j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
 		return
 	}
 	select {
 	case s.queue <- j:
+		s.mu.Unlock()
 	default:
+		s.mu.Unlock()
+		s.Observe(msg, "db_admission", "overloaded", j.started)
 		j.reply(pb.RouteStatus_ROUTE_OVERLOADED, nil)
 	}
 }
@@ -149,19 +176,27 @@ func (s *ServiceDB) receive(msg *pb.ProtoInternal, send func([]byte) error) {
 func (s *ServiceDB) Run() {
 	defer close(s.done)
 	for j := range s.queue {
-		if s.runCtx.Err() != nil {
-			return
-		}
 		if j.msg.AdmissionExpired() {
+			s.Observe(j.msg, "db_queue_wait", "deadline", j.started)
 			j.reply(pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED, nil)
 			continue
 		}
+		if s.runCtx.Err() != nil {
+			j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
+			continue
+		}
+		s.Observe(j.msg, "db_queue_wait", "accepted", j.started)
 		var req pb.ProfileRequest
 		if proto.Unmarshal(j.msg.Data, &req) != nil {
 			j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
 			continue
 		}
 		ctx, cancel := context.WithDeadline(s.runCtx, time.UnixMilli(j.msg.DeadlineUnixMilli))
+		if ctx.Err() != nil {
+			cancel()
+			j.reply(pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED, nil)
+			continue
+		}
 		if req.Operation != "" {
 			s.runStorageOperation(ctx, j, &req)
 			cancel()
@@ -190,11 +225,17 @@ func (s *ServiceDB) Run() {
 		}
 		s.Observe(j.msg, operation, outcome, txStarted)
 		if err != nil && !conflict {
+			status := pb.RouteStatus_ROUTE_UNAVAILABLE
+			if req.Save {
+				status = pb.RouteStatus_ROUTE_RESULT_UNKNOWN
+			} else if errors.Is(err, context.DeadlineExceeded) {
+				status = pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED
+			}
 			if _, mysqlBackend := s.store.(*mysqlStore); mysqlBackend {
 				err = mysqlOperationError("MySQL "+operation, err)
 			}
 			lib.SugarLogger.Errorf("存档失败 player=%q request=%d save=%t: %v", req.PlayerId, j.msg.RequestId, req.Save, err)
-			j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
+			j.reply(status, nil)
 			continue
 		}
 		j.replyMessage(&pb.ProfileResponse{PlayerId: req.PlayerId, Name: p.Name, Revision: p.Revision, Conflict: conflict})

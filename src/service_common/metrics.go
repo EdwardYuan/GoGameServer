@@ -85,6 +85,8 @@ func RouteOutcome(status pb.RouteStatus) string {
 		return "overloaded"
 	case pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED:
 		return "deadline"
+	case pb.RouteStatus_ROUTE_RESULT_UNKNOWN:
+		return "result_unknown"
 	default:
 		return "unavailable"
 	}

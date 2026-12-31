@@ -24,7 +24,8 @@ enum RouteStatus {
     ROUTE_OK = 0;
     ROUTE_UNAVAILABLE = 1;
     ROUTE_OVERLOADED = 2;
-    ROUTE_DEADLINE_EXCEEDED = 3;
+  ROUTE_DEADLINE_EXCEEDED = 3;
+  ROUTE_RESULT_UNKNOWN = 4;
 }
 
 message AuthRequest {

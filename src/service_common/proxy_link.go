@@ -147,6 +147,15 @@ func (l *ProxyLink) Send(packet []byte) error {
 	return l.send(nil, packet)
 }
 
+func (l *ProxyLink) QueueDepth() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.active == nil {
+		return 0
+	}
+	return len(l.active.out)
+}
+
 func (l *ProxyLink) send(session *proxySession, packet []byte) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()

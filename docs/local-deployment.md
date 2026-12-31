@@ -112,6 +112,14 @@ curl -i http://127.0.0.1:9205/readyz
 
 按 Gate → Game → DB/Login → Proxy → etcd 停止。Gate 拒绝新连接，向已有连接的新请求返回 `game_unavailable`，给先前已转发请求保留约 2.25 秒回复窗口。Game 取消未完成的登录、拒绝未进入业务处理的请求，并继续收集已受理的存档结果。DB 停止接收新请求并撤销注册，等待已受理的请求排空；撤销注册后若再等 3 秒仍未排空，则取消存储工作。工作协程退出后，DB 尝试刷新回复并关闭存储后端。Login 完成已入队认证。
 
+## 容量与过载
+
+- Gate 沿用连接和单连接发送缓冲上限，Proxy 发送队列有 64 个位置。发送队列满时向当前请求返回 `game_overloaded`，其余请求可继续使用该连接；客户端长期不读取时仍会被断开。
+- Game 普通消息队列上限为 1024，另预留 64 个位置给控制与完成消息。认证最多同时执行 64 个；登录读档和在线存档共享 16 个执行名额，存储 RPC（含业务自定义操作）另有每实例 16 个在途调用的上限。没有名额时立即返回 `auth_busy` 或 `storage_busy`。普通业务 handler 仍在 Game 循环中串行执行。
+- DB 保留单 worker 和 128 个排队位置。队列满或任务排队过期时不执行；业务版本冲突返回 `profile_conflict`。写入已发送但在截止前拿不到可靠结果时，返回 `storage_result_unknown`（内部业务调用可通过 `errors.Is(err, service_game.ErrStorageResultUnknown)` 判断）。调用方应读取状态，或在业务支持幂等时用同一业务键重试。
+
+`/metrics` 的 `ggs_queue_depth` 在各进程分别表示 Gate 的 Proxy 发送队列、Game 的业务队列、DB 的存储队列深度。`ggs_request_stages_total` 按 `operation` 和 `outcome` 统计 `overloaded`、`deadline` 等结果；`ggs_request_stage_duration_seconds_total` 提供 `game_queue_wait`、`game_auth_execute`、`game_storage_execute`、`db_queue_wait`、`db_load`、`db_save`、`db_storage_execute` 的累计时长。MySQL 另暴露 `ggs_db_pool_wait_total`、`ggs_db_pool_wait_seconds_total` 和 `ggs_db_pool_in_use`。容量是部署基线，延迟分位数与最终容量使用压测结果确定。
+
 ## etcd TLS 与访问控制
 
 手动部署时，将 `[etcd].endpoints` 设为 `https://<etcd 主机>:2379`。注册和发现都会校验证书及主机名，最低支持 TLS 1.2。默认使用系统信任库；使用私有 CA 时，在服务进程设置 `GGS_ETCD_CA_FILE`，指向 CA 的 PEM 文件。

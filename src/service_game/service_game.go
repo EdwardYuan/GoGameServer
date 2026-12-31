@@ -28,6 +28,7 @@ type GameServer struct {
 	store           game.PlayerStore
 	pendingProfiles map[string]*profileJob
 	profileResults  chan *profileJob
+	profileSlots    chan struct{}
 	authWorkers     sync.WaitGroup
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -40,17 +41,21 @@ type GameServer struct {
 }
 
 type proxyRequest struct {
-	msg   *pb.ProtoInternal
-	send  func([]byte) error
-	login *loginResult
+	msg     *pb.ProtoInternal
+	send    func([]byte) error
+	login   *loginResult
+	profile *profileJob
+	queued  time.Time
 }
+
+const gameControlReserve = 64
 
 func NewGameServer(_name string, id int) *GameServer {
 	lib.SugarLogger.Info("Service ", _name, " created")
 	ctx, cancel := context.WithCancel(context.Background())
 	gs := &GameServer{
 		ServerCommon: service_common.NewServerCommon(_name, id),
-		recvChan:     make(chan proxyRequest, lib.MaxMessageCount),
+		recvChan:     make(chan proxyRequest, lib.MaxMessageCount+gameControlReserve),
 		ctx:          ctx,
 		cancel:       cancel,
 	}
@@ -71,17 +76,24 @@ func (gs *GameServer) enqueue(msg *pb.ProtoInternal, send func([]byte) error) {
 		gs.rejectDuringDrain(msg, send)
 		return
 	}
+	queue := gs.recvChan
+	if msg.Cmd == pb.InternalProxyToGame && len(queue) >= lib.MaxMessageCount {
+		queue = nil // 保留控制消息和 I/O 完成通知的位置。
+	}
 	select {
-	case gs.recvChan <- proxyRequest{msg: msg, send: send}:
+	case queue <- proxyRequest{msg: msg, send: send, queued: time.Now()}:
 		gs.admission.Unlock()
 	default:
 		gs.admission.Unlock()
 		if msg.Cmd == pb.InternalProxyToGame {
+			gs.Observe(msg, "game_admission", "overloaded", time.Now())
 			if msg.RequestId != 0 {
 				lib.LogIfError(sendRouteFailure(msg, pb.RouteStatus_ROUTE_OVERLOADED, send), "Game overload response")
 				return
 			}
 			lib.LogIfError(closeClient(connectionID{msg.Src, msg.SessionId}, send), "Game overload close client")
+		} else {
+			gs.Observe(msg, "game_control_admission", "overloaded", time.Now())
 		}
 	}
 }
@@ -203,20 +215,29 @@ func (gs *GameServer) Run() {
 		select {
 		case <-gs.CloseChan:
 			return
-		case job := <-gs.profileResults:
-			gs.finishProfile(job)
 		case now := <-tick.C:
 			if gs.sessions != nil {
 				gs.sessions.sweep(now)
 			}
 		case request := <-gs.recvChan:
 			if gs.Draining() {
-				gs.rejectDuringDrain(request.msg, request.send)
+				gs.handleDrainRequest(request)
 				return
+			}
+			if request.profile != nil {
+				gs.finishProfile(request.profile)
+				continue
 			}
 			if request.login != nil {
 				lib.LogIfError(gs.finishLogin(request.login), "Game 提交认证结果失败")
 				continue
+			}
+			if request.msg.Cmd == pb.InternalProxyToGame {
+				outcome := "accepted"
+				if request.msg.AdmissionExpired() {
+					outcome = "deadline"
+				}
+				gs.Observe(request.msg, "game_queue_wait", outcome, request.queued)
 			}
 			gs.onMessageReceived(request.msg, request.send)
 		}
