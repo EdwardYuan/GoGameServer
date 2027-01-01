@@ -10,15 +10,15 @@ import (
 
 // Listener 管理一个 gnet 监听器。Start 等到监听就绪或返回启动错误。
 type Listener struct {
-	engine gnet.Engine
-	done   <-chan error
-	ready  atomic.Bool
+	engine gnet.Engine  // gnet 引擎
+	done   <-chan error // 监听完成的通道
+	ready  atomic.Bool  // 监听就绪状态
 }
 
 type listenerEvents struct {
-	gnet.EventHandler
-	ready  chan gnet.Engine
-	active *atomic.Bool
+	gnet.EventHandler                  // gnet 事件处理器
+	ready             chan gnet.Engine // 就绪通道
+	active            *atomic.Bool     // 活动状态
 }
 
 func (e listenerEvents) OnBoot(engine gnet.Engine) gnet.Action {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"GoGameServer/src/lib"
+
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
@@ -22,15 +23,15 @@ const (
 // Registration 拥有一个服务 key 及其 etcd 客户端。
 // 服务停止时必须调用 Stop；对 nil 调用是安全的。
 type Registration struct {
-	client       *clientv3.Client
-	key          string
-	value        string
-	partitionKey string
-	cancel       context.CancelFunc
-	done         chan struct{}
+	client       *clientv3.Client   // etcd 客户端
+	key          string             // 服务 key
+	value        string             // 服务值
+	partitionKey string             // 分区 key
+	cancel       context.CancelFunc // 取消函数
+	done         chan struct{}      // 完成通道
 	// 由启动路径拥有，之后仅由 run 独占使用。
-	lease   clientv3.LeaseID
-	current atomic.Bool
+	lease   clientv3.LeaseID // 租约 ID
+	current atomic.Bool      // 当前状态
 }
 
 // Current 表示仍在收到有效租约确认，供就绪探针读取。

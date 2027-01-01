@@ -19,13 +19,13 @@ type Service interface {
 }
 
 type ServerCommon struct {
-	Name      string
-	Id        int
-	CloseChan chan int
-	SvrTick   *time.Ticker
-	closeOnce sync.Once
-	draining  atomic.Bool
-	metrics   requestMetrics
+	Name      string         // 服务器名称
+	Id        int            // 服务器ID
+	CloseChan chan int       // 关闭通道
+	SvrTick   *time.Ticker   // 服务器时钟
+	closeOnce sync.Once      // 关闭一次
+	draining  atomic.Bool    // 正在停止
+	metrics   requestMetrics // 请求指标
 }
 
 // Draining 表示服务已开始停止受理新请求。

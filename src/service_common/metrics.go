@@ -17,8 +17,8 @@ import (
 type requestOriginKey struct{}
 
 type requestOrigin struct {
-	gate string
-	id   uint64
+	gate string // 网关
+	id   uint64 // 请求 ID
 }
 
 // WithRequestOrigin 只传播关联信息，不参与身份认证、路由或请求匹配。

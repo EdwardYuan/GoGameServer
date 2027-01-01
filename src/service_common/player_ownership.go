@@ -13,9 +13,9 @@ import (
 
 // PlayerOwnership 保存稳定的玩家归属，独立于服务注册的租约和发现目录。
 type PlayerOwnership struct {
-	client     *clientv3.Client
-	partition  string
-	partitions []string
+	client     *clientv3.Client // etcd 客户端
+	partition  string           // 当前分区
+	partitions []string         // 分区列表
 }
 
 func OpenPlayerOwnership(endpoint, partition string, partitions []string) (*PlayerOwnership, error) {

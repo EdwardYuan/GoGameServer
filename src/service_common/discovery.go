@@ -25,9 +25,9 @@ const (
 // DiscoverySnapshot 是调用方持有的已观测注册表副本。
 // Current 表示 watch 进度已确认追平，并不表示某个服务已建立连接。
 type DiscoverySnapshot struct {
-	Services map[string]ServerInfo
-	Revision int64
-	Current  bool
+	Services map[string]ServerInfo // 服务信息
+	Revision int64                 // 修订号
+	Current  bool                  // 当前状态
 }
 
 // WatchServices 发布初始快照、完整 watch 批次以及新鲜度变化，

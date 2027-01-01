@@ -24,36 +24,36 @@ var (
 // ProxyLink 同时只维护一条到 Proxy 的出站连接。收到消息时传给回调的发送函数
 // 只绑定当前连接，不会使用重连后的新连接。接收回调不能阻塞。
 type ProxyLink struct {
-	name          string
-	gameProcessID []byte
-	receive       func(*pb.ProtoInternal, func([]byte) error)
+	name          string                                      // 服务器名称
+	gameProcessID []byte                                      // 游戏进程 ID
+	receive       func(*pb.ProtoInternal, func([]byte) error) // 接收回调
 	ctx           context.Context
-	cancel        context.CancelFunc
-	done          chan struct{}
+	cancel        context.CancelFunc // 取消函数
+	done          chan struct{}      // 完成通道
 
-	mu      sync.Mutex
-	started bool
-	active  *proxySession
-	tls     *tls.Config
+	mu      sync.Mutex    // 互斥锁
+	started bool          // 是否已启动
+	active  *proxySession // 当前连接
+	tls     *tls.Config   // TLS 配置
 
-	dial       func(context.Context, string, string) (net.Conn, error)
-	timeout    time.Duration
-	heartbeat  time.Duration
-	minBackoff time.Duration
+	dial       func(context.Context, string, string) (net.Conn, error) // 拨号函数
+	timeout    time.Duration                                           // 超时时间
+	heartbeat  time.Duration                                           // 心跳间隔
+	minBackoff time.Duration                                           // 最小重试间隔
 	maxBackoff time.Duration
-	jitter     func(time.Duration) time.Duration
-	queueSize  int
+	jitter     func(time.Duration) time.Duration // 抖动函数
+	queueSize  int                               // 发送队列大小
 }
 
 type proxySession struct {
-	conn      net.Conn
-	stopClose func() bool
-	out       chan proxyWrite
+	conn      net.Conn        // 连接
+	stopClose func() bool     // 停止关闭函数
+	out       chan proxyWrite // 发送队列
 }
 
 type proxyWrite struct {
-	packet  []byte
-	flushed chan struct{}
+	packet  []byte        // 数据包
+	flushed chan struct{} // 已写入通道
 }
 
 func (l *ProxyLink) Ready() bool {

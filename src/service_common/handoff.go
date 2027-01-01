@@ -10,18 +10,18 @@ import (
 )
 
 type GameWriter struct {
-	Instance   string `json:"instance"`
-	Process    string `json:"process"`
-	Generation uint64 `json:"generation"`
+	Instance   string `json:"instance"`   // 实例名称
+	Process    string `json:"process"`    // 进程名称
+	Generation uint64 `json:"generation"` // 生成号
 }
 
 type Handoff struct {
-	Partition string     `json:"partition"`
-	ID        string     `json:"operation_id"`
-	Old       GameWriter `json:"old"`
-	Target    GameWriter `json:"target"`
-	Phase     string     `json:"phase"`
-	Deadline  time.Time  `json:"drain_deadline"`
+	Partition string     `json:"partition"`      // 分区名称
+	ID        string     `json:"operation_id"`   // 操作 ID
+	Old       GameWriter `json:"old"`            // 旧的游戏写入器
+	Target    GameWriter `json:"target"`         // 目标游戏写入器
+	Phase     string     `json:"phase"`          // 阶段
+	Deadline  time.Time  `json:"drain_deadline"` // 截止时间
 }
 
 const (
