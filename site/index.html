@@ -15,6 +15,12 @@
     />
     <meta property="og:type" content="website" />
     <title>GoGameServer — 为游戏而生的 Go 服务端</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;600;700&amp;display=swap"
+    />
     <style>
       * {
         box-sizing: border-box;
@@ -24,7 +30,8 @@
         background: #f7f9f5;
         color: #102e32;
         font:
-          16px/1.75 system-ui,
+          16px/1.75 "Noto Sans SC",
+          system-ui,
           sans-serif;
       }
       header,
@@ -49,7 +56,9 @@
       }
       .brand {
         gap: 10px;
-        font: bold 21px Arial;
+        font-size: 21px;
+        font-weight: bold;
+        line-height: normal;
         letter-spacing: -0.7px;
       }
       a {
@@ -111,11 +120,9 @@
         width: 100%;
         display: block;
       }
-      label,
-      small,
       code,
       pre {
-        font-family: Consolas, monospace;
+        font-family: Consolas, "Noto Sans SC", monospace;
       }
       small {
         color: #007364;
@@ -130,7 +137,8 @@
         letter-spacing: -0.04em;
       }
       h1 {
-        font: bold clamp(40px, 5.8vw, 76px)/1.15 Arial;
+        font-size: clamp(40px, 5.8vw, 76px);
+        line-height: 1.15;
         letter-spacing: -0.067em;
         margin: 18px 0;
       }
@@ -611,6 +619,7 @@
             startOnLoad: false,
             securityLevel: "strict",
             theme: "default",
+            fontFamily: getComputedStyle(document.body).fontFamily,
           });
           const { svg } = await mermaid.render(
             "runtime-architecture-svg",
