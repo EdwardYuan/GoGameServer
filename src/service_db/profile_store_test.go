@@ -3,18 +3,10 @@ package service_db
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 
 	"GoGameServer/src/game"
 )
-
-func TestBboltStoreContract(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "test.db")
-	testProfileStoreContract(t, func() (profileStore, error) {
-		return Open(path)
-	})
-}
 
 // open 每次连接同一份存档；首次调用前存档应为空。
 func testProfileStoreContract(t *testing.T, open func() (profileStore, error)) {

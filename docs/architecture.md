@@ -24,7 +24,6 @@ flowchart LR
 
     subgraph STORE["持久化"]
         MY[("MySQL 8.4<br/>默认 backend")]
-        BB[("bbolt players.db<br/>显式演示 backend")]
     end
 
     E[("etcd<br/>services/ 注册与发现<br/>player-owners/ 玩家归属")]
@@ -36,7 +35,6 @@ flowchart LR
     P <-->|"ProfileRequest / ProfileResponse<br/>含类型化 operation"| D
 
     D -->|"默认或 backend=mysql"| MY
-    D -.->|"backend=bbolt"| BB
 
     G -.->|"watch：选择 Game"| E
     M -.->|"watch：选择 Login/DB；事务 Claim 归属"| E
@@ -47,7 +45,7 @@ flowchart LR
     D -.->|"租约注册"| E
 ```
 
-实线表示业务消息与数据流，虚线表示服务发现、注册和玩家归属。五个角色都由同一个可执行文件以 `GoGameServer run <角色> <实例编号>` 启动为独立进程，另提供 `GoGameServer migrate` 执行 MySQL schema 迁移。本地启动脚本与生产默认均使用 MySQL，手动部署仍可显式选择 bbolt。仓库中保留的 `network/`、`CacheServer` 和旧 RabbitMQ `LoginGate` 不属于当前 CLI 主链路。
+实线表示业务消息与数据流，虚线表示服务发现、注册和玩家归属。五个角色都由同一个可执行文件以 `GoGameServer run <角色> <实例编号>` 启动为独立进程，另提供 `GoGameServer migrate` 执行 MySQL schema 迁移。MySQL 是 `dbserver` 唯一的存档后端。仓库中保留的 `network/`、`CacheServer` 和旧 RabbitMQ `LoginGate` 不属于当前 CLI 主链路。
 
 | 角色 | 当前职责 |
 | --- | --- |
@@ -55,7 +53,7 @@ flowchart LR
 | Proxy | 维护各服务通过握手绑定的连接表，按来源与目标角色转发内部消息；无法路由、超时或队列满时返回路由失败；不执行业务，也不按玩家分片。 |
 | Game | 在单业务循环中处理登录、会话、`Agent`、`Player`、房间和客户端 handler；通过 Proxy 调用 Login 和 DB；认证后向 etcd 事务声明玩家归属。 |
 | Login | `auth.mode="login"` 时按配置的令牌摘要验证凭证，签发绑定 Game、随机数和有效期的 Ed25519 票据；每个 Game 自行验签，不保存在线状态。 |
-| DB | `dbserver` 持有 MySQL 连接池或显式选择的 bbolt 文件，按接收顺序在单工作协程执行存档事务；支持注册领域存储操作并校验允许调用的 Game 实例；运行中不执行 DDL。 |
+| DB | `dbserver` 持有 MySQL 连接池，按接收顺序在单工作协程执行存档事务；支持注册领域存储操作并校验允许调用的 Game 实例；运行中不执行 DDL。 |
 
 Proxy 只按当前握手连接表判断可达性；etcd 目录只用于选择候选实例，目录中存在某实例不代表 Proxy 当前能向它送达。内部链路通过 `ProxyLink` 维护单条出站连接，带握手确认、心跳和断线重连；服务注册使用 etcd 租约并随租约确认更新就绪状态。
 
@@ -83,7 +81,7 @@ flowchart TB
     LOGIN --> PROTO
     DB --> PROTO
     GAME --> DOMAIN["src/game<br/>AgentManager / Agent / Player / PlayerStore"]
-    DB --> STORE["MySQL（database/sql）或 bbolt"]
+    DB --> STORE["MySQL（database/sql）"]
     COMMON --> ETCD["etcd v3"]
 ```
 
@@ -102,7 +100,7 @@ sequenceDiagram
     participant E as etcd
     participant L as Login
     participant D as DB
-    participant S as MySQL/bbolt
+    participant S as MySQL
 
     C->>G: Login（credential，非零 Seq）
     G->>P: InternalGateToProxy（RequestId、ClientSeq、准入截止）
@@ -151,14 +149,13 @@ flowchart LR
     OP --> PF["profileStore<br/>Load / Save / Close"]
     DQ -->|"空 operation：内置玩家存档"| PF
     PF --> DB[("MySQL 默认<br/>player_profiles + schema_version")]
-    PF -.->|"显式演示"| BB[("bbolt players.db")]
     DQ --> RESP["ProfileResponse / RouteFailure"]
     RESP --> PX --> RPC --> H
 ```
 
 - **内置玩家存档**：`GetProfile`/`SetName` 通过 `storageClient.Load/Save` 访问 `profileStore`。`SetName` 在 DB 事务内比较 `expected_revision` 并递增版本，提交成功后才由 Game 更新 `Player` 并回复 `Profile`；同版本同内容的重发返回已提交结果，旧版本返回 `profile_conflict`。
 - **领域操作**：DB 启动前注册操作及其允许来源；`ServiceDB` 仅按来自 Proxy 连接绑定的 `Src` 与已注册操作表分发，处理器在同一事务内完成领域写入。未注册操作、未授权来源、带旧存档字段的混合请求都会被拒绝。
-- **一致性边界**：框架不提供自动重试、跨库事务、事务句柄或通用 SQL 接口；超时或断链后调用方可携带原业务幂等键/预期版本重试，或先读取核对。MySQL 是默认后端，bbolt 仅作显式本地演示且故障时不回退。
+- **一致性边界**：框架不提供自动重试、跨库事务、事务句柄或通用 SQL 接口；超时或断链后调用方可携带原业务幂等键/预期版本重试，或先读取核对。
 
 ## 5. 状态与扩容边界
 
@@ -169,7 +166,7 @@ flowchart LR
 | 客户端连接与固定路由 | Gate 内存 | 连接首次成功入队后固定指向选中的 Game，不因发现变化改投；空闲超时或最长存活后关闭。 |
 | 待处理认证/存档任务 | Game 内存 + 协程 | 停机时取消未完成登录，并限时收集已受理的存档结果；确认结果前不更新内存状态。 |
 | 会话、`Agent`、`Player`、房间 | Game 内存 | 重启后重建；房间 ID 和版本只在单个 Game 内有意义；会话过期触发清理回调。 |
-| 玩家资料 | DB 后端（MySQL 默认 / bbolt 显式） | MySQL 需部署时显式迁移并检查 `schema_version`；保留同一数据库可恢复已确认存档。 |
+| 玩家资料 | MySQL | 部署时显式迁移并检查 `schema_version`；保留同一数据库可恢复已确认存档。 |
 
 当前可以运行多个 Gate/Game，但不提供透明负载均衡、自动迁移、跨 Game 房间或故障接管。Game 的归属检查只约束登录实例；DB 的版本控制防止旧版本覆盖新版本，但尚未校验写入方是否拥有玩家归属。固定分区、故障接管和写入权校验属于后续设计。
 

@@ -79,10 +79,6 @@ func (s *ServiceDB) runStorageOperation(ctx context.Context, j dbJob, req *pb.Pr
 	var err error
 	switch {
 	case op.guarded != nil:
-		if _, mysql := s.store.(*mysqlStore); !mysql {
-			j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
-			return
-		}
 		authority := requestWriteAuthority(j.msg, req)
 		authority.metrics = s.ServerCommon
 		payload, err = op.guarded(ctx, authority, req.Payload)

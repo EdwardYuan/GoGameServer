@@ -20,7 +20,7 @@ export PATH="$(go env GOPATH)/bin:$PATH" # 设置了 GOBIN 时改用该目录
 | `./scripts/local-stack.sh stop` | 从 Gate 开始逆序发送 SIGTERM，等待退出 |
 | `./scripts/local-stack.sh restart` | 先停止，再重新构建并启动 |
 
-运行目录默认是仓库下的 `.local-stack/`。可设置 `GGS_LOCAL_DIR` 为独立、私有的目录；之后的管理命令应使用同一个目录。目录中包含统一的 `config.toml`、`logs/<服务>.log`、迁移日志 `logs/migrate.log`、本地测试凭证 `credentials.local` 和 etcd 数据。玩家存档保存在 MySQL；复用同一数据库重启后，仍可读取已确认的昵称，房间和会话会重新建立。旧的 bbolt `players.db` 不会自动导入。各日志在下次执行对应进程时覆盖。
+运行目录默认是仓库下的 `.local-stack/`。可设置 `GGS_LOCAL_DIR` 为独立、私有的目录；之后的管理命令应使用同一个目录。目录中包含统一的 `config.toml`、`logs/<服务>.log`、迁移日志 `logs/migrate.log`、本地测试凭证 `credentials.local` 和 etcd 数据。玩家存档保存在 MySQL；复用同一数据库重启后，仍可读取已确认的昵称，房间和会话会重新建立。各日志在下次执行对应进程时覆盖。
 
 所有监听地址均为 IPv4 回环地址。端口可在 `start` 或 `restart` 时通过下列环境变量覆盖；同一个运行目录建议始终使用相同端口，尤其是 etcd peer 端口。
 
@@ -33,11 +33,11 @@ export PATH="$(go env GOPATH)/bin:$PATH" # 设置了 GOBIN 时改用该目录
 
 服务启动失败时，脚本会回收已启动的进程，并输出对应日志路径。如果停止超时，进程记录会被保留，可以根据日志排查后再次运行 `stop`。脚本生成的令牌和签名密钥仅供本机测试；当前 TCP 未启用 TLS。
 
-手动运行房间或文本示例时使用 `./scripts/build.sh ./bin/GoGameServer ./examples` 和示例 `bin/config/config.toml`。直接运行 `./scripts/build.sh` 构建的是框架入口。各角色共用 `GoGameServer --config <配置路径> --cpuprofile= run <角色> <实例编号>`。手动使用 bbolt 时须显式设置 `[dbserver].backend = "bbolt"` 和 `[dbserver].path = "players.db"`；相对路径以 DB 进程工作目录为准。
+手动运行房间或文本示例时使用 `./scripts/build.sh ./bin/GoGameServer ./examples` 和示例 `bin/config/config.toml`。直接运行 `./scripts/build.sh` 构建的是框架入口。各角色共用 `GoGameServer --config <配置路径> --cpuprofile= run <角色> <实例编号>`。无存档示例使用 `[storage].mode = "off"`，无需启动 `dbserver` 或 MySQL。
 
 ## MySQL 存档
 
-`dbserver` 默认使用 MySQL 8.4，`[dbserver].backend` 可省略或设为 `"mysql"`。Game 启用 `[storage].mode = "db"`，并按需设定 `[storage].target = "dbserver_1"`。
+`dbserver` 使用 MySQL 8.4。Game 启用 `[storage].mode = "db"`，并按需设定 `[storage].target = "dbserver_1"`。
 
 ### 本地 MySQL 初始化
 
@@ -82,7 +82,9 @@ GGS_MYSQL_EXPECTED_DSN=runtime:password@tcp(127.0.0.1:3306)/ggs
 ./bin/GoGameServer --config bin/config/config.toml --cpuprofile= run dbserver 1
 ```
 
-当前框架 schema 为 v2，支持从 v1 升级，保留已有存档。DB 启动要求版本精确匹配。默认先摘流并排空旧 DB，再迁移和启动新版；若要滚动发布，须事先验证旧进程继续运行、重启和回滚在过渡期的兼容性。`dbserver` 在连接及 schema 检查通过前不会连接 Proxy 或注册 etcd；失败时退出，不回退到 bbolt。
+MySQL 是唯一的存档后端。旧配置应移除 `[dbserver]` 下的 `backend` 和 `path`；已有的 `backend = "mysql"` 可以保留。其他 `backend` 值或非空 `path` 会使 DB 启动失败。已有 MySQL 存档无需转换；遗留的 bbolt 文件 `players.db` 不会自动导入或删除。
+
+当前框架 schema 为 v2，支持从 v1 升级，保留已有存档。DB 启动要求版本精确匹配。默认先摘流并排空旧 DB，再迁移和启动新版；若要滚动发布，须事先验证旧进程继续运行、重启和回滚在过渡期的兼容性。`dbserver` 在连接及 schema 检查通过前不会连接 Proxy 或注册 etcd；失败时退出。
 
 从 v1 升级时，迁移账号还需 `schema_version` 的 `UPDATE`、两个新表的 `CREATE` 和 `SELECT`，以及 `partition_write_authority` 的 `REFERENCES`。运行账号对两个新表只需 `SELECT`。授权初始化用单独的运维账号执行；本地初始化脚本会更新迁移和运行账号的权限。
 

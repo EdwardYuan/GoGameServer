@@ -162,7 +162,6 @@ public_key = "${credentials[0]}"
 mode = "db"
 target = "dbserver_1"
 [dbserver]
-backend = "mysql"
 EOF
 
   if ! GGS_MYSQL_DSN="$migration_dsn" GGS_MYSQL_EXPECTED_DSN="$mysql_dsn" "$state/GoGameServer" \

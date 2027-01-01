@@ -23,7 +23,7 @@ cp -n config/config.toml bin/config/config.toml
 | `[gamegate].addr`、`port` | 设置 Gate 监听的地址和端口。多个 Game 实例共存时，设置 `target` 为指定实例名，例如 `game_1`。 |
 | `[gameserver].addr` | 如需修改 Game 注册信息中的地址，填入实际地址；它不是 Gate 的监听地址。 |
 | `[auth]` | 模板使用 `mode = "demo"`。接入独立 Login 时，将 `mode` 改为 `"login"`，设置 `target`（如 `login_1`）和与 Login 签名密钥对应的 `public_key`。 |
-| `[storage]`、`[dbserver]` | 模板默认关闭 Game 存档。启用时设 `mode = "db"`，并按需指定 `target`（如 `dbserver_1`）。使用 MySQL 时先迁移，再给 `dbserver` 进程注入运行账号的 `GGS_MYSQL_DSN`；使用 bbolt 时设置 `backend = "bbolt"` 和 `path`，相对路径以 `dbserver` 的工作目录为准。 |
+| `[storage]`、`[dbserver]` | 模板默认以 `mode = "off"` 关闭 Game 存档。启用时设 `mode = "db"`，并按需指定 `target`（如 `dbserver_1`）。先执行 MySQL schema 迁移，再给 `dbserver` 注入运行账号的 `GGS_MYSQL_DSN`。省略 `backend` 或保留 `backend = "mysql"`；其他值和非空的 `path` 会使 DB 启动失败。 |
 
 `[rabbitmq]`、`[logingate]` 及模板中未列出的旧服务地址或端口，按所用旧组件的需要配置；当前本地部署流程不需要 RabbitMQ。
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,13 +17,14 @@ import (
 	"GoGameServer/src/pb"
 	"GoGameServer/src/service_common"
 
+	"github.com/spf13/viper"
 	"google.golang.org/protobuf/proto"
 )
 
 // DB 只接受 Proxy 转来的 Game 请求。单个工作协程按接收顺序执行事务。
 type ServiceDB struct {
 	*service_common.ServerCommon
-	store                 profileStore
+	store                 *mysqlStore
 	link                  *service_common.ProxyLink
 	registration          *service_common.Registration
 	mu                    sync.Mutex
@@ -64,15 +66,18 @@ func (s *ServiceDB) Start() (err error) {
 	if err = s.ServerCommon.Start(); err != nil {
 		return err
 	}
+	if backend := viper.GetString("dbserver.backend"); viper.IsSet("dbserver.backend") && strings.TrimSpace(backend) != "mysql" {
+		return fmt.Errorf("不支持 dbserver.backend = %q；请移除此项或设置为 mysql", backend)
+	}
+	if viper.GetString("dbserver.path") != "" {
+		return errors.New("不再支持非空的 dbserver.path；请移除此项并配置 GGS_MYSQL_DSN")
+	}
 	if err = codec.SetDefaultCodecScheme(codec.CodecSchemeProtobuf); err != nil {
 		return err
 	}
 	switch os.Getenv("GGS_MYSQL_REQUIRE_WRITE_AUTHORITY") {
 	case "", "0":
 	case "1":
-		if config.DBBackend != "" && config.DBBackend != "mysql" {
-			return errors.New("强制写入授权需要 MySQL 后端")
-		}
 		for name, operation := range s.operations {
 			if operation.guarded == nil {
 				return fmt.Errorf("强制写入授权不支持未接入事务校验的领域操作 %q", name)
@@ -82,7 +87,9 @@ func (s *ServiceDB) Start() (err error) {
 	default:
 		return errors.New("GGS_MYSQL_REQUIRE_WRITE_AUTHORITY 必须为 0 或 1")
 	}
-	store, err := openProfileStore(config.DBBackend, config.DBPath)
+	ctx, cancel := context.WithTimeout(context.Background(), mysqlStartupLimit)
+	store, err := openMySQLStore(ctx, os.Getenv(mysqlDSNEnv))
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -98,31 +105,6 @@ func (s *ServiceDB) Start() (err error) {
 	info := service_common.NewServerInfo(int32(s.Id), s.Name, "dbserver", "", 0)
 	s.registration, err = service_common.RegisterService(config.EtcdUrl, info)
 	return err
-}
-
-// openProfileStore 根据指定的后端和路径打开一个 profileStore。
-func openProfileStore(backend, path string) (profileStore, error) {
-	switch backend {
-	case "", "mysql":
-		ctx, cancel := context.WithTimeout(context.Background(), mysqlStartupLimit)
-		defer cancel()
-		store, err := openMySQLStore(ctx, os.Getenv(mysqlDSNEnv))
-		if err != nil {
-			return nil, err
-		}
-		return store, nil
-	case "bbolt":
-		if path == "" {
-			return nil, errors.New("bbolt 必须指定 dbserver.path")
-		}
-		store, err := Open(path)
-		if err != nil {
-			return nil, err
-		}
-		return store, nil
-	default:
-		return nil, errors.New("dbserver.backend 必须为 mysql 或 bbolt")
-	}
 }
 
 // Stop 停止 ServiceDB 实例。
@@ -162,9 +144,9 @@ func (s *ServiceDB) QueueDepth() int { return len(s.queue) }
 func (s *ServiceDB) WriteRequestMetrics(w io.Writer) {
 	s.ServerCommon.WriteRequestMetrics(w)
 	s.mu.Lock()
-	store, ok := s.store.(*mysqlStore)
+	store := s.store
 	s.mu.Unlock()
-	if ok {
+	if store != nil {
 		stats := store.db.Stats()
 		fmt.Fprintf(w, "# TYPE ggs_db_pool_wait_total counter\nggs_db_pool_wait_total %d\n", stats.WaitCount)
 		fmt.Fprintf(w, "# TYPE ggs_db_pool_wait_seconds_total counter\nggs_db_pool_wait_seconds_total %g\n", stats.WaitDuration.Seconds())
@@ -269,9 +251,7 @@ func (s *ServiceDB) Run() {
 			} else if errors.Is(err, context.DeadlineExceeded) {
 				status = pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED
 			}
-			if _, mysqlBackend := s.store.(*mysqlStore); mysqlBackend {
-				err = mysqlOperationError("MySQL "+operation, err)
-			}
+			err = mysqlOperationError("MySQL "+operation, err)
 			lib.SugarLogger.Errorf("存档失败 player=%q request=%d save=%t: %v", req.PlayerId, j.msg.RequestId, req.Save, err)
 			j.reply(status, nil)
 			continue
@@ -285,13 +265,9 @@ func (s *ServiceDB) saveProfile(ctx context.Context, msg *pb.ProtoInternal, req 
 	if !s.requireWriteAuthority && req.WriteAuthority == nil {
 		return s.store.Save(ctx, req.PlayerId, req.ExpectedRevision, req.Name)
 	}
-	store, ok := s.store.(*mysqlStore)
-	if !ok {
-		return game.Profile{}, ErrWriteAuthorityLost
-	}
 	authority := requestWriteAuthority(msg, req)
 	authority.metrics = s.ServerCommon
-	return store.saveProfile(ctx, req.PlayerId, req.ExpectedRevision, req.Name, &authority)
+	return s.store.saveProfile(ctx, req.PlayerId, req.ExpectedRevision, req.Name, &authority)
 }
 
 // reply 发送回复消息。

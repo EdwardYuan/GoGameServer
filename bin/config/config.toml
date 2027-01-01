@@ -22,8 +22,6 @@ mode="off"
 # target="dbserver_1"
 [dbserver]
 # MySQL 连接由 GGS_MYSQL_DSN 提供；先执行 GoGameServer migrate。
-backend="mysql"
-# 本地演示可显式改为 backend="bbolt" 并设置 path="players.db"。
 addr="127.0.0.1"
 port="8891"
 [etcd]

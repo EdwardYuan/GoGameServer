@@ -19,8 +19,6 @@ var (
 	DBServicePort     string   // DB 服务端口
 	StorageMode       string   // 存储模式
 	StorageTarget     string   // 存储目标
-	DBBackend         string   // DB 后端
-	DBPath            string   // DB 路径
 	ProxyAddr         string   // Proxy 地址
 	ProxyPort         string   // Proxy 端口
 	ProxyForGamesAddr string   // Proxy 用于 Game 的地址

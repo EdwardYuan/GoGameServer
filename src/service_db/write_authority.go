@@ -136,13 +136,12 @@ func (s *mysqlStore) checkPlayerWriteAuthority(ctx context.Context, msg *pb.Prot
 }
 
 func (s *ServiceDB) runAuthorityCheck(ctx context.Context, j dbJob, req *pb.ProfileRequest) {
-	store, ok := s.store.(*mysqlStore)
-	if !ok || req.AuthorityCheck.PartitionOnly && !s.requireWriteAuthority ||
+	if req.AuthorityCheck.PartitionOnly && !s.requireWriteAuthority ||
 		req.Save || req.Operation != "" || len(req.Payload) != 0 || req.Name != "" || req.ExpectedRevision != 0 || req.WriteAuthority != nil {
 		j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
 		return
 	}
-	authorized, err := store.checkPlayerWriteAuthority(ctx, j.msg, req)
+	authorized, err := s.store.checkPlayerWriteAuthority(ctx, j.msg, req)
 	if err != nil {
 		status := pb.RouteStatus_ROUTE_UNAVAILABLE
 		if errors.Is(err, context.DeadlineExceeded) {

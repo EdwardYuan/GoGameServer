@@ -91,10 +91,13 @@ func (s *ServerCommon) Stop() {
 // LoadConfig 只负责把配置读入全局 config，不在这里 fatal。
 // 各服务的 Start 根据返回值决定是否启动失败。
 func (s *ServerCommon) LoadConfig(path string) error {
-	viper.AddConfigPath(".")
-	viper.AddConfigPath(path)
-	viper.SetConfigName("config")
-	viper.SetConfigType("toml")
+	// SetConfigName 会清除 --config 已选定的文件。
+	if viper.ConfigFileUsed() == "" {
+		viper.AddConfigPath(".")
+		viper.AddConfigPath(path)
+		viper.SetConfigName("config")
+		viper.SetConfigType("toml")
+	}
 	err := viper.ReadInConfig()
 	if err != nil {
 		return err
@@ -116,8 +119,6 @@ func (s *ServerCommon) LoadConfig(path string) error {
 	config.DBServicePort = viper.GetString("dbserver.port")
 	config.StorageMode = strings.TrimSpace(viper.GetString("storage.mode"))
 	config.StorageTarget = strings.TrimSpace(viper.GetString("storage.target"))
-	config.DBBackend = strings.TrimSpace(viper.GetString("dbserver.backend"))
-	config.DBPath = strings.TrimSpace(viper.GetString("dbserver.path"))
 	config.EtcdUrl = viper.GetString("etcd.endpoints")
 	config.ProxyAddr = viper.GetString("proxy.addr")
 	config.ProxyPort = viper.GetString("proxy.port")

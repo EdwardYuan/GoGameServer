@@ -83,7 +83,6 @@ mode="demo"
 mode="db"
 target="dbserver_1"
 [dbserver]
-backend="mysql"
 [etcd]
 endpoints="$endpoint"
 [proxy]

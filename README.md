@@ -22,7 +22,7 @@ flowchart LR
 | Proxy | 根据已握手的连接和目标实例转发内部消息。Game 通过它调用 Login 和 DB。 |
 | Game | 在单个业务循环中处理玩家会话、客户端消息和房间状态。 |
 | Login | 校验登录凭证并签发 Ed25519 票据，由 Game 验签。 |
-| DB（`dbserver`） | 执行玩家存档和已注册的领域存储操作。默认使用 MySQL，可手动配置 bbolt 作为演示后端。 |
+| DB（`dbserver`） | 使用 MySQL 执行玩家存档和已注册的领域存储操作。旧配置的处理方式见 [MySQL 存档](docs/local-deployment.md#mysql-存档)。 |
 
 etcd 负责服务实例的租约注册、发现和玩家归属，不转发业务消息。五个角色由同一个二进制通过 `run <角色> <实例编号>` 分别启动；MySQL schema 由 `migrate` 子命令管理。详见[架构说明](docs/architecture.md)。
 
