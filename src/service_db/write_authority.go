@@ -1,12 +1,85 @@
 package service_db
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 
 	"GoGameServer/src/pb"
 )
+
+// ErrWriteAuthorityLost means the requested mutation was rejected before writing.
+var ErrWriteAuthorityLost = errors.New("已失去写入权")
+
+// WriteAuthority carries DB-verified transport identity and the request's
+// partition/generation claim. Its zero value denies authorization.
+type WriteAuthority struct {
+	partition  string
+	generation uint64
+	instance   string
+	processID  []byte
+}
+
+func requestWriteAuthority(msg *pb.ProtoInternal, req *pb.ProfileRequest) WriteAuthority {
+	claim := req.GetWriteAuthority()
+	return WriteAuthority{claim.GetPartition(), claim.GetGeneration(), msg.Src, bytes.Clone(msg.GameProcessId)}
+}
+
+func (a WriteAuthority) lock(ctx context.Context, tx *sql.Tx) error {
+	if a.partition == "" || len(a.partition) > 128 || a.generation == 0 || a.instance == "" || len(a.processID) != 16 {
+		return ErrWriteAuthorityLost
+	}
+	var generation uint64
+	var instance string
+	var processID []byte
+	err := tx.QueryRowContext(ctx, `
+		SELECT generation, game_instance, process_id
+		FROM partition_write_authority WHERE partition_id = ? FOR SHARE`,
+		[]byte(a.partition)).Scan(&generation, &instance, &processID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrWriteAuthorityLost
+	}
+	if err != nil {
+		return err
+	}
+	if generation != a.generation || instance != a.instance || !bytes.Equal(processID, a.processID) {
+		return ErrWriteAuthorityLost
+	}
+	return nil
+}
+
+// LockPlayer takes the authority row, then the player's binding. Call it
+// before locking business rows or writing, and keep tx open through commit.
+func (a WriteAuthority) LockPlayer(ctx context.Context, tx *sql.Tx, player string) error {
+	return a.LockResource(ctx, tx, func(ctx context.Context, tx *sql.Tx) (string, error) {
+		var partition string
+		err := tx.QueryRowContext(ctx, `
+			SELECT partition_id FROM player_partition_bindings
+			WHERE player_id = ? FOR SHARE`, []byte(player)).Scan(&partition)
+		return partition, err
+	})
+}
+
+// LockResource takes the authority row first. resolve must read the resource's
+// trusted partition from MySQL in tx and lock any mutable binding through
+// commit. Resolve must not write or return a client-supplied partition.
+func (a WriteAuthority) LockResource(ctx context.Context, tx *sql.Tx, resolve func(context.Context, *sql.Tx) (string, error)) error {
+	if err := a.lock(ctx, tx); err != nil {
+		return err
+	}
+	partition, err := resolve(ctx, tx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrWriteAuthorityLost
+	}
+	if err != nil {
+		return err
+	}
+	if partition != a.partition {
+		return ErrWriteAuthorityLost
+	}
+	return nil
+}
 
 // checkPlayerWriteAuthority is a read-only snapshot. A write must check again
 // while locking the authority row in the same transaction as the mutation.
@@ -33,7 +106,7 @@ func (s *mysqlStore) checkPlayerWriteAuthority(ctx context.Context, msg *pb.Prot
 
 func (s *ServiceDB) runAuthorityCheck(ctx context.Context, j dbJob, req *pb.ProfileRequest) {
 	store, ok := s.store.(*mysqlStore)
-	if !ok || req.Save || req.Operation != "" || len(req.Payload) != 0 || req.Name != "" || req.ExpectedRevision != 0 {
+	if !ok || req.Save || req.Operation != "" || len(req.Payload) != 0 || req.Name != "" || req.ExpectedRevision != 0 || req.WriteAuthority != nil {
 		j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
 		return
 	}

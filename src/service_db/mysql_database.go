@@ -273,6 +273,9 @@ func acquireMySQLMigrationLock(ctx context.Context, conn *sql.Conn, name string)
 		}
 		var acquired sql.NullInt64
 		if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK(?, 0)", name).Scan(&acquired); err != nil {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
 			return mysqlOperationError(operation, err)
 		}
 		if !acquired.Valid || (acquired.Int64 != 0 && acquired.Int64 != 1) {

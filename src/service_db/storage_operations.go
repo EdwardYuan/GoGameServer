@@ -9,6 +9,7 @@ import (
 
 	"GoGameServer/src/game"
 	"GoGameServer/src/pb"
+	"GoGameServer/src/service_common"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -16,15 +17,32 @@ import (
 // enforce any resource-level authorization required by the operation.
 type StorageHandler func(ctx context.Context, profiles game.PlayerStore, payload []byte) ([]byte, error)
 
+// GuardedStorageHandler owns its business transaction and idempotency. It
+// must call authority.LockPlayer or LockResource before each mutation and
+// roll back on authorization failure. Return game.ErrConflict only for a
+// definite business rejection and propagate ErrWriteAuthorityLost on denial.
+type GuardedStorageHandler func(ctx context.Context, authority WriteAuthority, payload []byte) ([]byte, error)
+
 type storageOperation struct {
 	sources map[string]struct{}
 	handle  StorageHandler
+	guarded GuardedStorageHandler
 }
 
 // RegisterStorageOperation binds an operation to explicitly allowed Game
 // instances before Start. Source names come from the Proxy connection binding.
 func (s *ServiceDB) RegisterStorageOperation(name string, sources []string, handle StorageHandler) error {
-	if strings.TrimSpace(name) == "" || len(sources) == 0 || handle == nil {
+	return s.registerStorageOperation(name, sources, handle, nil)
+}
+
+// RegisterGuardedStorageOperation is the transactional authorization variant
+// of RegisterStorageOperation.
+func (s *ServiceDB) RegisterGuardedStorageOperation(name string, sources []string, handle GuardedStorageHandler) error {
+	return s.registerStorageOperation(name, sources, nil, handle)
+}
+
+func (s *ServiceDB) registerStorageOperation(name string, sources []string, handle StorageHandler, guarded GuardedStorageHandler) error {
+	if strings.TrimSpace(name) == "" || len(sources) == 0 || (handle == nil && guarded == nil) {
 		return errors.New("领域操作需要名称、允许的来源和处理器")
 	}
 	allowed := make(map[string]struct{}, len(sources))
@@ -45,7 +63,7 @@ func (s *ServiceDB) RegisterStorageOperation(name string, sources []string, hand
 	if s.operations == nil {
 		s.operations = make(map[string]storageOperation)
 	}
-	s.operations[name] = storageOperation{sources: allowed, handle: handle}
+	s.operations[name] = storageOperation{sources: allowed, handle: handle, guarded: guarded}
 	return nil
 }
 
@@ -57,14 +75,31 @@ func (s *ServiceDB) runStorageOperation(ctx context.Context, j dbJob, req *pb.Pr
 		return
 	}
 	started := time.Now()
-	payload, err := op.handle(ctx, s.store, req.Payload)
-	if err != nil {
-		outcome := "error"
-		if errors.Is(err, context.DeadlineExceeded) {
-			outcome = "deadline"
+	var payload []byte
+	var err error
+	switch {
+	case op.guarded != nil:
+		if _, mysql := s.store.(*mysqlStore); !mysql {
+			j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
+			return
 		}
-		s.Observe(j.msg, "db_storage_execute", outcome, started)
-		j.reply(pb.RouteStatus_ROUTE_RESULT_UNKNOWN, nil)
+		payload, err = op.guarded(ctx, requestWriteAuthority(j.msg, req), req.Payload)
+	case s.requireWriteAuthority || req.WriteAuthority != nil:
+		j.reply(pb.RouteStatus_ROUTE_WRITE_AUTHORITY_LOST, nil)
+		return
+	default:
+		payload, err = op.handle(ctx, s.store, req.Payload)
+	}
+	if err != nil {
+		status := pb.RouteStatus_ROUTE_RESULT_UNKNOWN
+		switch {
+		case errors.Is(err, ErrWriteAuthorityLost):
+			status = pb.RouteStatus_ROUTE_WRITE_AUTHORITY_LOST
+		case errors.Is(err, game.ErrConflict):
+			status = pb.RouteStatus_ROUTE_STORAGE_CONFLICT
+		}
+		s.Observe(j.msg, "db_storage_execute", service_common.RouteOutcome(status), started)
+		j.reply(status, nil)
 		return
 	}
 	s.Observe(j.msg, "db_storage_execute", "ok", started)

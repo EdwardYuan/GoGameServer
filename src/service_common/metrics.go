@@ -88,6 +88,10 @@ func RouteOutcome(status pb.RouteStatus) string {
 		return "deadline"
 	case pb.RouteStatus_ROUTE_RESULT_UNKNOWN:
 		return "result_unknown"
+	case pb.RouteStatus_ROUTE_WRITE_AUTHORITY_LOST:
+		return "write_authority_lost"
+	case pb.RouteStatus_ROUTE_STORAGE_CONFLICT:
+		return "conflict"
 	default:
 		return "unavailable"
 	}

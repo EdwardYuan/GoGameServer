@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
+	"strconv"
 	"strings"
 
 	"GoGameServer/src/config"
@@ -13,8 +15,10 @@ import (
 )
 
 type storageClient struct {
-	rpc    *serviceRPC
-	target string
+	rpc        *serviceRPC
+	target     string
+	partition  string
+	generation uint64
 }
 
 func (gs *GameServer) configureStorage() error {
@@ -28,7 +32,15 @@ func (gs *GameServer) configureStorage() error {
 		if suffix, ok := strings.CutPrefix(config.StorageTarget, "dbserver_"); !ok || suffix == "" || gs.sessions == nil {
 			return errors.New("存档需要玩家会话和明确的 storage.target，例如 dbserver_1")
 		}
-		gs.store = &storageClient{&gs.rpc, config.StorageTarget}
+		client := &storageClient{rpc: &gs.rpc, target: config.StorageTarget, partition: gs.partition}
+		if value := os.Getenv("GGS_GAME_WRITE_GENERATION"); value != "" {
+			generation, err := strconv.ParseUint(value, 10, 64)
+			if err != nil || generation == 0 || gs.partition == "" || len(gs.partition) > 128 {
+				return errors.New("GGS_GAME_WRITE_GENERATION 需要正整数代次和有效的 Game 分区")
+			}
+			client.generation = generation
+		}
+		gs.store = client
 		return nil
 	default:
 		return errors.New("storage.mode 必须为 off 或 db")
@@ -111,17 +123,21 @@ func (c *storageClient) exchange(ctx context.Context, req *pb.ProfileRequest) (*
 	if c.rpc.directory.Candidate("dbserver", c.target) == "" {
 		return nil, errors.New("存档服务未就绪")
 	}
+	mayWrite := req.Save || req.Operation != ""
+	if mayWrite && c.generation != 0 {
+		req.WriteAuthority = &pb.WriteAuthorityCheck{Partition: c.partition, Generation: c.generation}
+	}
 	data, err := proto.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
-	data, err = c.rpc.call(ctx, c.target, pb.InternalProfileRequest, pb.InternalProfileResponse, data, req.Save || req.Operation != "")
+	data, err = c.rpc.call(ctx, c.target, pb.InternalProfileRequest, pb.InternalProfileResponse, data, mayWrite)
 	if err != nil {
 		return nil, err
 	}
 	var res pb.ProfileResponse
 	if proto.Unmarshal(data, &res) != nil || res.Operation != req.Operation {
-		return nil, invalidStorageResponse(req.Save || req.Operation != "")
+		return nil, invalidStorageResponse(mayWrite)
 	}
 	return &res, nil
 }

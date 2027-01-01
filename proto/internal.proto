@@ -32,6 +32,8 @@ enum RouteStatus {
     ROUTE_OVERLOADED = 2;
   ROUTE_DEADLINE_EXCEEDED = 3;
   ROUTE_RESULT_UNKNOWN = 4;
+  ROUTE_WRITE_AUTHORITY_LOST = 5;
+  ROUTE_STORAGE_CONFLICT = 6;
 }
 
 message AuthRequest {
@@ -62,6 +64,8 @@ message ProfileRequest {
     bytes payload = 6;
     // 只读授权检查。分区和代次是声明值，DB 必须使用 MySQL 独立验证。
     WriteAuthorityCheck authority_check = 7;
+    // 写入声明；必须在业务事务内校验，不能使用只读检查结果替代。
+    WriteAuthorityCheck write_authority = 8;
 }
 
 message WriteAuthorityCheck {

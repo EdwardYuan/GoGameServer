@@ -15,25 +15,28 @@ import (
 	"GoGameServer/src/lib"
 	"GoGameServer/src/pb"
 	"GoGameServer/src/service_common"
+
 	"google.golang.org/protobuf/proto"
 )
 
 // DB 只接受 Proxy 转来的 Game 请求。单个工作协程按接收顺序执行事务。
 type ServiceDB struct {
 	*service_common.ServerCommon
-	store        profileStore
-	link         *service_common.ProxyLink
-	registration *service_common.Registration
-	mu           sync.Mutex
-	queue        chan dbJob
-	done         chan struct{}
-	runCtx       context.Context
-	cancelRun    context.CancelFunc
-	stopOnce     sync.Once
-	operations   map[string]storageOperation
-	started      bool
+	store                 profileStore
+	link                  *service_common.ProxyLink
+	registration          *service_common.Registration
+	mu                    sync.Mutex
+	queue                 chan dbJob
+	done                  chan struct{}
+	runCtx                context.Context
+	cancelRun             context.CancelFunc
+	stopOnce              sync.Once
+	operations            map[string]storageOperation
+	started               bool
+	requireWriteAuthority bool
 }
 
+// dbJob 表示一个待执行的数据库事务作业。
 type dbJob struct {
 	msg     *pb.ProtoInternal
 	send    func([]byte) error
@@ -41,12 +44,14 @@ type dbJob struct {
 	started time.Time
 }
 
+// NewServiceDB 创建一个新的 ServiceDB 实例。
 func NewServiceDB(name string, idx int) *ServiceDB {
 	s := &ServiceDB{ServerCommon: service_common.NewServerCommon(name, idx), queue: make(chan dbJob, 128)}
 	s.link = service_common.NewProxyLink(name, s.receive)
 	return s
 }
 
+// Start 启动 ServiceDB 实例。
 func (s *ServiceDB) Start() (err error) {
 	s.mu.Lock()
 	s.started = true
@@ -61,6 +66,21 @@ func (s *ServiceDB) Start() (err error) {
 	}
 	if err = codec.SetDefaultCodecScheme(codec.CodecSchemeProtobuf); err != nil {
 		return err
+	}
+	switch os.Getenv("GGS_MYSQL_REQUIRE_WRITE_AUTHORITY") {
+	case "", "0":
+	case "1":
+		if config.DBBackend != "" && config.DBBackend != "mysql" {
+			return errors.New("强制写入授权需要 MySQL 后端")
+		}
+		for name, operation := range s.operations {
+			if operation.guarded == nil {
+				return fmt.Errorf("强制写入授权不支持未接入事务校验的领域操作 %q", name)
+			}
+		}
+		s.requireWriteAuthority = true
+	default:
+		return errors.New("GGS_MYSQL_REQUIRE_WRITE_AUTHORITY 必须为 0 或 1")
 	}
 	store, err := openProfileStore(config.DBBackend, config.DBPath)
 	if err != nil {
@@ -80,6 +100,7 @@ func (s *ServiceDB) Start() (err error) {
 	return err
 }
 
+// openProfileStore 根据指定的后端和路径打开一个 profileStore。
 func openProfileStore(backend, path string) (profileStore, error) {
 	switch backend {
 	case "", "mysql":
@@ -104,6 +125,7 @@ func openProfileStore(backend, path string) (profileStore, error) {
 	}
 }
 
+// Stop 停止 ServiceDB 实例。
 func (s *ServiceDB) Stop() {
 	s.stopOnce.Do(func() {
 		s.ServerCommon.Stop()
@@ -128,12 +150,15 @@ func (s *ServiceDB) Stop() {
 	})
 }
 
+// Ready 返回 ServiceDB 实例是否准备好接收请求。
 func (s *ServiceDB) Ready() bool {
 	return !s.Draining() && s.registration.Current() && s.link.Ready()
 }
 
+// QueueDepth 返回当前队列中待处理的作业数量。
 func (s *ServiceDB) QueueDepth() int { return len(s.queue) }
 
+// WriteRequestMetrics 将请求指标写入指定的 io.Writer。
 func (s *ServiceDB) WriteRequestMetrics(w io.Writer) {
 	s.ServerCommon.WriteRequestMetrics(w)
 	s.mu.Lock()
@@ -147,6 +172,7 @@ func (s *ServiceDB) WriteRequestMetrics(w io.Writer) {
 	}
 }
 
+// receive 处理接收到的请求消息。
 func (s *ServiceDB) receive(msg *pb.ProtoInternal, send func([]byte) error) {
 	if msg.Cmd != pb.InternalProfileRequest || msg.Dst != s.Name || msg.RequestId == 0 {
 		return
@@ -173,6 +199,7 @@ func (s *ServiceDB) receive(msg *pb.ProtoInternal, send func([]byte) error) {
 	}
 }
 
+// Run 启动 ServiceDB 实例的主循环。
 func (s *ServiceDB) Run() {
 	defer close(s.done)
 	for j := range s.queue {
@@ -213,7 +240,7 @@ func (s *ServiceDB) Run() {
 		var err error
 		if req.Save {
 			operation = "db_save"
-			p, err = s.store.Save(ctx, req.PlayerId, req.ExpectedRevision, req.Name)
+			p, err = s.saveProfile(ctx, j.msg, &req)
 		} else {
 			p, err = s.store.Load(ctx, req.PlayerId)
 		}
@@ -221,6 +248,8 @@ func (s *ServiceDB) Run() {
 		conflict := errors.Is(err, game.ErrConflict)
 		outcome := "ok"
 		switch {
+		case errors.Is(err, ErrWriteAuthorityLost):
+			outcome = "write_authority_lost"
 		case conflict:
 			outcome = "conflict"
 		case errors.Is(err, context.DeadlineExceeded):
@@ -229,6 +258,10 @@ func (s *ServiceDB) Run() {
 			outcome = "error"
 		}
 		s.Observe(j.msg, operation, outcome, txStarted)
+		if errors.Is(err, ErrWriteAuthorityLost) {
+			j.reply(pb.RouteStatus_ROUTE_WRITE_AUTHORITY_LOST, nil)
+			continue
+		}
 		if err != nil && !conflict {
 			status := pb.RouteStatus_ROUTE_UNAVAILABLE
 			if req.Save {
@@ -247,6 +280,20 @@ func (s *ServiceDB) Run() {
 	}
 }
 
+// saveProfile 保存玩家的档案信息。
+func (s *ServiceDB) saveProfile(ctx context.Context, msg *pb.ProtoInternal, req *pb.ProfileRequest) (game.Profile, error) {
+	if !s.requireWriteAuthority && req.WriteAuthority == nil {
+		return s.store.Save(ctx, req.PlayerId, req.ExpectedRevision, req.Name)
+	}
+	store, ok := s.store.(*mysqlStore)
+	if !ok {
+		return game.Profile{}, ErrWriteAuthorityLost
+	}
+	authority := requestWriteAuthority(msg, req)
+	return store.saveProfile(ctx, req.PlayerId, req.ExpectedRevision, req.Name, &authority)
+}
+
+// reply 发送回复消息。
 func (j dbJob) reply(status pb.RouteStatus, data []byte) {
 	packet, err := codec.EncodeMessage(&pb.ProtoInternal{Cmd: pb.InternalProfileResponse, Dst: j.msg.Src, RequestId: j.msg.RequestId, Status: status, Data: data,
 		OriginGate: j.msg.OriginGate, OriginRequestId: j.msg.OriginRequestId})

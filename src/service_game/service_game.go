@@ -123,9 +123,6 @@ func (gs *GameServer) Start() (err error) {
 	if err = gs.configureLogin(); err != nil {
 		return err
 	}
-	if err = gs.configureStorage(); err != nil {
-		return err
-	}
 	if gs.sessions != nil {
 		gs.partition = config.GamePartition
 		if gs.partition == "" {
@@ -135,6 +132,9 @@ func (gs *GameServer) Start() (err error) {
 		if err != nil {
 			return fmt.Errorf("启动玩家归属客户端: %w", err)
 		}
+	}
+	if err = gs.configureStorage(); err != nil {
+		return err
 	}
 	if gs.loginService != nil || gs.store != nil || gs.businessRPC {
 		gs.rpc.observer = gs.ServerCommon

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"GoGameServer/src/codec"
+	"GoGameServer/src/game"
 	"GoGameServer/src/pb"
 	"GoGameServer/src/service_common"
 )
@@ -19,6 +20,8 @@ var ErrDownstreamBusy = errors.New("内部服务未受理：容量已满")
 
 // ErrStorageResultUnknown means a write may already have committed.
 var ErrStorageResultUnknown = errors.New("存储操作结果未知")
+
+var ErrStorageWriteAuthorityLost = errors.New("存储操作已失去写入权")
 
 var ErrBusinessResultUnknown = errors.New("业务 RPC 结果未知")
 var ErrBusinessNotDelivered = errors.New("业务 RPC 未送达")
@@ -141,6 +144,14 @@ func (c *serviceRPC) callOperation(ctx context.Context, target string, cmd, resp
 				return nil, ErrBusinessResultUnknown
 			}
 			return nil, ErrStorageResultUnknown
+		}
+		if cmd == pb.InternalProfileRequest && reply.Cmd == response {
+			switch reply.Status {
+			case pb.RouteStatus_ROUTE_WRITE_AUTHORITY_LOST:
+				return nil, ErrStorageWriteAuthorityLost
+			case pb.RouteStatus_ROUTE_STORAGE_CONFLICT:
+				return nil, game.ErrConflict
+			}
 		}
 		if reply.Status == pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED {
 			return nil, context.DeadlineExceeded

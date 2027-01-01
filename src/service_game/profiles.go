@@ -38,6 +38,8 @@ func storageRejection(err error, expired bool) *sessionpb.Rejection {
 	code := "storage_unavailable"
 	if errors.Is(err, ErrStorageResultUnknown) {
 		code = "storage_result_unknown"
+	} else if errors.Is(err, ErrStorageWriteAuthorityLost) {
+		code = "storage_write_authority_lost"
 	} else if errors.Is(err, ErrDownstreamBusy) {
 		code = "storage_busy"
 	} else if expired || errors.Is(err, context.DeadlineExceeded) {
