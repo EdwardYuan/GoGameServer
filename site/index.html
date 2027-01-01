@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101b25">
+    <meta name="description" content="GoGameServer 是一个用 Go 编写的消息驱动游戏服务端框架，提供 Gate、Proxy、Game、Login 和 DB 服务。">
+    <meta property="og:title" content="GoGameServer — 为游戏而生的 Go 服务端">
+    <meta property="og:description" content="清晰的服务边界，可靠的消息链路。从 TCP 接入到玩家存档，搭建你的多人游戏后端。">
+    <meta property="og:type" content="website">
+    <title>GoGameServer — 为游戏而生的 Go 服务端</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --ink: #eaf1ed;
+        --muted: #9aa9a5;
+        --paper: #101b25;
+        --panel: #172630;
+        --line: #2a3a43;
+        --mint: #9be4c2;
+        --lime: #d3f27a;
+        --orange: #f0a77c;
+        --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+        --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+
+      * { box-sizing: border-box; }
+
+      html { scroll-behavior: smooth; }
+
+      body {
+        margin: 0;
+        background:
+          radial-gradient(ellipse at 82% 11%, rgb(72 125 105 / 15%), transparent 31rem),
+          var(--paper);
+        color: var(--ink);
+        font-family: var(--sans);
+        line-height: 1.65;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      a { color: inherit; }
+
+      .wrap {
+        width: min(1120px, calc(100% - 48px));
+        margin-inline: auto;
+      }
+
+      .topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        min-height: 76px;
+        border-bottom: 1px solid rgb(234 241 237 / 10%);
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 11px;
+        color: var(--ink);
+        font-size: 15px;
+        font-weight: 700;
+        letter-spacing: -.025em;
+        text-decoration: none;
+      }
+
+      .brand-mark {
+        display: grid;
+        width: 31px;
+        height: 31px;
+        place-items: center;
+        border: 1px solid rgb(155 228 194 / 42%);
+        border-radius: 9px;
+        color: var(--mint);
+        font: 700 14px var(--mono);
+      }
+
+      .nav {
+        display: flex;
+        align-items: center;
+        gap: 29px;
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      .nav a { text-decoration: none; transition: color .2s ease; }
+      .nav a:hover { color: var(--ink); }
+      .nav .github-link { color: var(--mint); }
+
+      .hero {
+        display: grid;
+        grid-template-columns: 1.05fr .95fr;
+        align-items: center;
+        gap: 48px;
+        min-height: 570px;
+        padding-block: 74px 85px;
+      }
+
+      .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        margin: 0 0 24px;
+        color: var(--mint);
+        font: 11px var(--mono);
+        letter-spacing: .12em;
+        text-transform: uppercase;
+      }
+
+      .eyebrow::before {
+        width: 19px;
+        height: 1px;
+        background: var(--mint);
+        content: "";
+      }
+
+      h1 {
+        max-width: 610px;
+        margin: 0;
+        font-size: clamp(42px, 6vw, 72px);
+        font-weight: 620;
+        letter-spacing: -.065em;
+        line-height: 1.09;
+      }
+
+      h1 span { color: var(--mint); }
+
+      .hero-copy {
+        max-width: 505px;
+        margin: 22px 0 0;
+        color: #b6c2bd;
+        font-size: 16px;
+        line-height: 1.9;
+      }
+
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 31px;
+      }
+
+      .button {
+        display: inline-flex;
+        min-height: 45px;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        padding: 0 17px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        color: var(--ink);
+        font-size: 13px;
+        font-weight: 600;
+        text-decoration: none;
+        transition: transform .2s ease, border-color .2s ease, background .2s ease;
+      }
+
+      .button:hover { transform: translateY(-2px); border-color: #668274; }
+      .button-primary { border-color: var(--mint); background: var(--mint); color: #13231f; }
+      .button-primary:hover { border-color: #b4f1d2; background: #b4f1d2; }
+
+      .architecture {
+        position: relative;
+        overflow: hidden;
+        padding: 22px;
+        border: 1px solid #2e4149;
+        border-radius: 13px;
+        background: linear-gradient(145deg, rgb(29 47 56 / 88%), rgb(17 29 38 / 94%));
+        box-shadow: 0 30px 80px rgb(0 0 0 / 19%);
+      }
+
+      .architecture::before {
+        position: absolute;
+        top: -110px;
+        right: -80px;
+        width: 230px;
+        height: 230px;
+        border: 1px solid rgb(155 228 194 / 11%);
+        border-radius: 50%;
+        box-shadow: 0 0 0 27px rgb(155 228 194 / 3%), 0 0 0 54px rgb(155 228 194 / 2%);
+        content: "";
+      }
+
+      .diagram-head {
+        display: flex;
+        justify-content: space-between;
+        margin-bottom: 22px;
+        color: #94a49f;
+        font: 10px var(--mono);
+        letter-spacing: .08em;
+      }
+
+      .diagram-head span:last-child { color: var(--mint); }
+
+      .diagram {
+        position: relative;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 13px;
+        padding: 3px 0 16px;
+      }
+
+      .service {
+        position: relative;
+        z-index: 1;
+        min-height: 76px;
+        padding: 13px 15px;
+        border: 1px solid #344951;
+        border-radius: 8px;
+        background: #1b2b35;
+      }
+
+      .service.main-service { border-color: #537c6e; background: #203931; }
+      .service-name { display: block; font-size: 13px; font-weight: 650; }
+      .service-desc { display: block; margin-top: 4px; color: #9aaca6; font-size: 10px; }
+      .service main { color: var(--mint); }
+
+      .service[data-dot]::after {
+        position: absolute;
+        top: 17px;
+        right: 15px;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--mint);
+        box-shadow: 0 0 12px rgb(155 228 194 / 60%);
+        content: "";
+      }
+
+      .diagram-lines {
+        position: absolute;
+        inset: 14px 0 28px;
+        width: 100%;
+        height: calc(100% - 42px);
+      }
+
+      .diagram-lines path {
+        fill: none;
+        stroke: #527a6a;
+        stroke-dasharray: 4 5;
+        stroke-width: 1.2;
+      }
+
+      .diagram-foot {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding-top: 14px;
+        border-top: 1px solid #2d4148;
+        color: #92a39d;
+        font: 10px var(--mono);
+      }
+
+      .diagram-foot i { width: 6px; height: 6px; border-radius: 50%; background: var(--orange); }
+
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        padding-block: 25px;
+        border-block: 1px solid rgb(234 241 237 / 11%);
+      }
+
+      .metric { padding-left: 26px; border-left: 1px solid rgb(234 241 237 / 11%); }
+      .metric:first-child { padding-left: 0; border-left: 0; }
+      .metric strong { display: block; font-size: 20px; font-weight: 600; letter-spacing: -.04em; }
+      .metric span { color: var(--muted); font-size: 11px; }
+
+      .section { padding-block: 91px; }
+
+      .section-top {
+        display: flex;
+        align-items: end;
+        justify-content: space-between;
+        gap: 30px;
+        margin-bottom: 31px;
+      }
+
+      .section-label {
+        margin: 0 0 10px;
+        color: var(--mint);
+        font: 10px var(--mono);
+        letter-spacing: .13em;
+        text-transform: uppercase;
+      }
+
+      h2 {
+        margin: 0;
+        font-size: clamp(28px, 3.5vw, 40px);
+        font-weight: 580;
+        letter-spacing: -.05em;
+        line-height: 1.2;
+      }
+
+      .section-intro { max-width: 365px; margin: 0; color: var(--muted); font-size: 13px; }
+
+      .feature-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 13px; }
+
+      .feature {
+        min-height: 180px;
+        padding: 23px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: linear-gradient(145deg, rgb(25 41 50 / 85%), rgb(20 33 42 / 70%));
+      }
+
+      .feature-num { color: var(--lime); font: 10px var(--mono); }
+      .feature h3 { margin: 19px 0 8px; font-size: 15px; font-weight: 620; }
+      .feature p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.8; }
+
+      .flow-section {
+        display: grid;
+        grid-template-columns: .8fr 1.2fr;
+        gap: 65px;
+        align-items: start;
+        padding: 36px;
+        border: 1px solid var(--line);
+        border-radius: 11px;
+        background: #14232c;
+      }
+
+      .flow-section h2 { font-size: 30px; }
+      .flow-section p { color: var(--muted); font-size: 12px; }
+      .flow { display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; align-items: center; gap: 10px; }
+      .flow-node { text-align: center; }
+      .flow-icon {
+        display: grid;
+        width: 45px;
+        height: 45px;
+        place-items: center;
+        margin: auto;
+        border: 1px solid #527566;
+        border-radius: 11px;
+        background: #203b33;
+        color: var(--mint);
+        font: 11px var(--mono);
+      }
+      .flow-node b { display: block; margin-top: 9px; font-size: 11px; }
+      .flow-node small { color: var(--muted); font-size: 9px; }
+      .flow-arrow { color: #657f74; font: 14px var(--mono); }
+
+      .docs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 13px; }
+      .doc-link {
+        display: flex;
+        min-height: 95px;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 17px 18px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        text-decoration: none;
+        transition: border-color .2s ease, background .2s ease;
+      }
+      .doc-link:hover { border-color: #628272; background: #172a32; }
+      .doc-link span { font-size: 13px; font-weight: 600; }
+      .doc-link small { color: var(--muted); font-size: 10px; }
+      .doc-link small::after { margin-left: 5px; color: var(--mint); content: "↗"; }
+
+      .cta {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 25px;
+        margin-bottom: 82px;
+        padding: 26px 29px;
+        border: 1px solid #456a5c;
+        border-radius: 10px;
+        background: linear-gradient(110deg, #1d382f, #1b2d32);
+      }
+      .cta h2 { font-size: 21px; }
+      .cta p { margin: 5px 0 0; color: #a7bbb0; font-size: 11px; }
+      .cta .button { flex: 0 0 auto; border-color: #779989; }
+
+      footer {
+        display: flex;
+        justify-content: space-between;
+        gap: 20px;
+        padding-block: 21px 30px;
+        border-top: 1px solid rgb(234 241 237 / 10%);
+        color: #7f928b;
+        font-size: 10px;
+      }
+
+      footer a { color: #a2b3ad; text-decoration: none; }
+      footer a:hover { color: var(--mint); }
+
+      @media (max-width: 760px) {
+        .hero { grid-template-columns: 1fr; gap: 39px; min-height: auto; padding-block: 66px 57px; }
+        .hero-copy { font-size: 14px; }
+        .architecture { max-width: 520px; }
+        .section { padding-block: 65px; }
+        .flow-section { grid-template-columns: 1fr; gap: 26px; padding: 26px; }
+      }
+
+      @media (max-width: 560px) {
+        .wrap { width: min(100% - 32px, 1120px); }
+        .topbar { min-height: 65px; }
+        .nav { gap: 15px; font-size: 11px; }
+        .nav a:nth-child(2) { display: none; }
+        .hero { padding-top: 54px; }
+        h1 { font-size: clamp(42px, 12vw, 60px); }
+        .architecture { padding: 16px; }
+        .service { min-height: 70px; padding: 11px; }
+        .service-desc { font-size: 9px; }
+        .metrics { gap: 10px; }
+        .metric { padding-left: 12px; }
+        .metric strong { font-size: 16px; }
+        .metric span { font-size: 9px; }
+        .section-top { display: block; }
+        .section-intro { margin-top: 13px; }
+        .feature-grid, .docs { grid-template-columns: 1fr; }
+        .feature { min-height: 150px; }
+        .flow-section { padding: 21px 14px; }
+        .flow { gap: 5px; }
+        .flow-node small { font-size: 8px; }
+        .cta { align-items: flex-start; flex-direction: column; padding: 23px; }
+        footer { flex-direction: column; gap: 6px; }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="wrap topbar">
+      <a class="brand" href="#" aria-label="GoGameServer 首页">
+        <span class="brand-mark">G</span>
+        <span>GoGameServer</span>
+      </a>
+      <nav class="nav" aria-label="主导航">
+        <a href="#features">项目特性</a>
+        <a href="#architecture">架构</a>
+        <a href="#docs">文档</a>
+        <a class="github-link" href="https://github.com/EdwardYuan/GoGameServer">GitHub&nbsp; ↗</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="wrap hero">
+        <div>
+          <p class="eyebrow">GO · MULTIPLAYER · SERVER</p>
+          <h1>为游戏而生的<br><span>Go 服务端</span></h1>
+          <p class="hero-copy">
+            从客户端 TCP 接入，到游戏会话与持久化存档。
+            清晰的服务边界、可追踪的消息链路，为你的多人游戏打好后端基础。
+          </p>
+          <div class="actions">
+            <a class="button button-primary" href="https://github.com/EdwardYuan/GoGameServer">查看 GitHub 仓库 <span aria-hidden="true">↗</span></a>
+            <a class="button" href="https://github.com/EdwardYuan/GoGameServer/blob/main/README.md">快速开始 <span aria-hidden="true">→</span></a>
+          </div>
+        </div>
+        <div class="architecture" id="architecture" aria-label="GoGameServer 服务架构示意图">
+          <div class="diagram-head"><span>SERVICE TOPOLOGY</span><span>● ALL SYSTEMS READY</span></div>
+          <div class="diagram">
+            <svg class="diagram-lines" viewBox="0 0 420 184" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M110 37 C210 37 210 37 310 37 M110 37 C110 92 110 92 110 147 M310 37 C310 92 310 92 310 147 M110 147 C210 147 210 147 310 147"/>
+            </svg>
+            <div class="service" data-dot><span class="service-name">Gate</span><span class="service-desc">TCP 接入 · 连接路由</span></div>
+            <div class="service" data-dot><span class="service-name">Proxy</span><span class="service-desc">内部消息 · 有界转发</span></div>
+            <div class="service main-service" data-dot><span class="service-name">Game</span><span class="service-desc">玩家会话 · 房间状态</span></div>
+            <div class="service"><span class="service-name">Login&nbsp; / &nbsp;DB</span><span class="service-desc">身份认证 · MySQL 存档</span></div>
+          </div>
+          <div class="diagram-foot"><i></i> etcd service discovery <span>·</span> typed message protocol</div>
+        </div>
+      </section>
+
+      <section class="wrap metrics" aria-label="项目概览">
+        <div class="metric"><strong>5 个服务角色</strong><span>单一二进制，按需独立部署</span></div>
+        <div class="metric"><strong>Go 原生</strong><span>轻量依赖，熟悉的工具链</span></div>
+        <div class="metric"><strong>端到端链路</strong><span>接入、认证、路由、存档</span></div>
+      </section>
+
+      <section class="wrap section" id="features">
+        <div class="section-top">
+          <div>
+            <p class="section-label">BUILT FOR GAME BACKENDS</p>
+            <h2>基础设施清晰，<br>玩法由你定义。</h2>
+          </div>
+          <p class="section-intro">把接入、路由、认证和存档拆分为职责明确的服务。专注在游戏逻辑上，其余交给稳定、可观测的消息链路。</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature">
+            <span class="feature-num">01 / SERVICE BOUNDARIES</span>
+            <h3>职责明确的服务拆分</h3>
+            <p>Gate、Proxy、Game、Login、DB 各司其职；共享一个可执行文件，部署时独立运行。</p>
+          </article>
+          <article class="feature">
+            <span class="feature-num">02 / GAME LOOP</span>
+            <h3>可预测的游戏状态</h3>
+            <p>Game 通过单业务循环管理玩家、Agent 与房间状态，让玩法处理保持直观。</p>
+          </article>
+          <article class="feature">
+            <span class="feature-num">03 / PERSISTENCE</span>
+            <h3>类型化存档与迁移</h3>
+            <p>DB 服务承载 MySQL 存档，支持版本校验、显式 schema 迁移与领域存储操作。</p>
+          </article>
+          <article class="feature">
+            <span class="feature-num">04 / DISCOVERY</span>
+            <h3>服务发现与玩家归属</h3>
+            <p>基于 etcd 租约注册、发现服务实例，并在登录时维护玩家归属。</p>
+          </article>
+          <article class="feature">
+            <span class="feature-num">05 / PROTOCOL</span>
+            <h3>边界清晰的消息协议</h3>
+            <p>客户端帧与内部服务信封分层，追踪请求、截止时间和目标服务。</p>
+          </article>
+          <article class="feature">
+            <span class="feature-num">06 / EXTENSIBILITY</span>
+            <h3>从示例开始扩展玩法</h3>
+            <p>提供双人房间和文本 RPC 示例，用 handler 注册接入自己的游戏逻辑。</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="wrap flow-section">
+        <div>
+          <p class="section-label">A REQUEST, END TO END</p>
+          <h2>一条清晰的<br>游戏请求路径</h2>
+          <p>玩家请求经由 Gate 和 Proxy 到达 Game；认证与存档按需调用独立服务，响应沿原路返回。</p>
+        </div>
+        <div class="flow" aria-label="客户端到游戏服务再到存档服务的请求流程">
+          <div class="flow-node"><span class="flow-icon">TCP</span><b>客户端 / Gate</b><small>接入 · 连接绑定</small></div>
+          <span class="flow-arrow" aria-hidden="true">⟶</span>
+          <div class="flow-node"><span class="flow-icon">RPC</span><b>Proxy / Game</b><small>转发 · 玩法处理</small></div>
+          <span class="flow-arrow" aria-hidden="true">⟶</span>
+          <div class="flow-node"><span class="flow-icon">SQL</span><b>DB / MySQL</b><small>存档 · 事务</small></div>
+        </div>
+      </section>
+
+      <section class="wrap section" id="docs">
+        <div class="section-top">
+          <div>
+            <p class="section-label">START BUILDING</p>
+            <h2>从这里开始</h2>
+          </div>
+          <p class="section-intro">了解架构、启动本地服务，或注册第一个自定义玩法 handler。</p>
+        </div>
+        <div class="docs">
+          <a class="doc-link" href="https://github.com/EdwardYuan/GoGameServer/blob/main/docs/architecture.md"><span>架构说明</span><small>服务边界、请求链路与状态模型</small></a>
+          <a class="doc-link" href="https://github.com/EdwardYuan/GoGameServer/blob/main/docs/local-deployment.md"><span>本地部署</span><small>配置依赖并运行完整服务栈</small></a>
+          <a class="doc-link" href="https://github.com/EdwardYuan/GoGameServer/blob/main/docs/game-development-guide.md"><span>游戏开发指南</span><small>注册 handler 并接入自定义玩法</small></a>
+        </div>
+      </section>
+
+      <section class="wrap cta">
+        <div>
+          <h2>准备好搭建你的游戏后端了吗？</h2>
+          <p>从代码、示例与开发文档开始探索 GoGameServer。</p>
+        </div>
+        <a class="button" href="https://github.com/EdwardYuan/GoGameServer">浏览项目源码 <span aria-hidden="true">↗</span></a>
+      </section>
+    </main>
+
+    <footer class="wrap">
+      <span>© GoGameServer · Built with Go</span>
+      <span><a href="https://github.com/EdwardYuan/GoGameServer">GitHub</a> &nbsp;·&nbsp; MITNC-1.1</span>
+    </footer>
+  </body>
+</html>

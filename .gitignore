@@ -8,6 +8,7 @@
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/go.yml
+!/.github/workflows/pages.yml
 *.log
 /bin/GoGameServer
 /bin/GoGameServer.exe
