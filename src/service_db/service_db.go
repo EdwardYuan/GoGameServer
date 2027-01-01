@@ -197,6 +197,11 @@ func (s *ServiceDB) Run() {
 			j.reply(pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED, nil)
 			continue
 		}
+		if req.AuthorityCheck != nil {
+			s.runAuthorityCheck(ctx, j, &req)
+			cancel()
+			continue
+		}
 		if req.Operation != "" {
 			s.runStorageOperation(ctx, j, &req)
 			cancel()

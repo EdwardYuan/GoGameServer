@@ -27,7 +27,9 @@ CREATE DATABASE IF NOT EXISTS \`$database\` CHARACTER SET utf8mb4;
 CREATE USER IF NOT EXISTS '$migrator'@'127.0.0.1' IDENTIFIED BY '$migration_password';
 CREATE USER IF NOT EXISTS '$runtime'@'127.0.0.1' IDENTIFIED BY '$runtime_password';
 GRANT CREATE, SELECT ON \`$database\`.player_profiles TO '$migrator'@'127.0.0.1';
-GRANT CREATE, SELECT, INSERT ON \`$database\`.schema_version TO '$migrator'@'127.0.0.1';
+GRANT CREATE, SELECT, INSERT, UPDATE ON \`$database\`.schema_version TO '$migrator'@'127.0.0.1';
+GRANT CREATE, SELECT, REFERENCES ON \`$database\`.partition_write_authority TO '$migrator'@'127.0.0.1';
+GRANT CREATE, SELECT ON \`$database\`.player_partition_bindings TO '$migrator'@'127.0.0.1';
 SQL
 
 target="tcp(127.0.0.1:$port)/$database"
@@ -37,4 +39,6 @@ GGS_MYSQL_DSN="$migrator:$migration_password@$target" \
 "${admin[@]}" <<SQL
 GRANT SELECT ON \`$database\`.schema_version TO '$runtime'@'127.0.0.1';
 GRANT SELECT, INSERT, UPDATE ON \`$database\`.player_profiles TO '$runtime'@'127.0.0.1';
+GRANT SELECT ON \`$database\`.partition_write_authority TO '$runtime'@'127.0.0.1';
+GRANT SELECT ON \`$database\`.player_partition_bindings TO '$runtime'@'127.0.0.1';
 SQL

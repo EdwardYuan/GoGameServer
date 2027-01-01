@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"GoGameServer/src/pb"
 )
 
 func TestMySQLMigrationTarget(t *testing.T) {
@@ -120,6 +122,9 @@ func TestMySQLMigration(t *testing.T) {
 	}{
 		{"interrupted first table", strings.SplitN(initialMySQLMigration, ";", 2)[0]},
 		{"interrupted before v1 marker", initialMySQLMigration},
+		{"v1 upgrade interrupted during v2 DDL", initialMySQLMigration +
+			"INSERT INTO schema_version (id, version) VALUES (1, 1);" +
+			strings.SplitN(writeAuthorityMySQLMigration, ";", 2)[0] + ";"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dsn := newMySQLTestDatabase(t)
@@ -146,6 +151,52 @@ func TestMySQLMigration(t *testing.T) {
 			}
 		})
 	}
+	t.Run("v1 upgrade and write authority", func(t *testing.T) {
+		dsn := newMySQLTestDatabase(t)
+		db := openMySQLMigrationTestDB(t, dsn)
+		ctx := t.Context()
+		if _, err := db.ExecContext(ctx, initialMySQLMigration+`
+			INSERT INTO schema_version VALUES (1, 1);
+			INSERT INTO player_profiles VALUES ('alice', 'Alice', 7);`); err != nil {
+			t.Fatal(err)
+		}
+		if err := migrateMySQL(ctx, dsn); err != nil {
+			t.Fatal(err)
+		}
+		assertMySQLMigrationComplete(t, db)
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO partition_write_authority VALUES
+				('west', 1, 'game_1', 'west-process-001', 'init-west'),
+				('east', 1, 'game_1', 'west-process-001', 'init-east');
+			INSERT INTO player_partition_bindings VALUES ('alice', 'west');`); err != nil {
+			t.Fatal(err)
+		}
+		store := &mysqlStore{db: db}
+		for _, tc := range []struct {
+			name, player, partition, instance, process string
+			generation                                 uint64
+			allowed                                    bool
+		}{
+			{"authorized", "alice", "west", "game_1", "west-process-001", 1, true},
+			{"wrong partition even with valid owner", "alice", "east", "game_1", "west-process-001", 1, false},
+			{"wrong instance", "alice", "west", "game_2", "west-process-001", 1, false},
+			{"same name restarted", "alice", "west", "game_1", "west-process-002", 1, false},
+			{"no trusted process identity", "alice", "west", "game_1", "", 1, false},
+			{"unbound player", "bob", "west", "game_1", "west-process-001", 1, false},
+			{"wrong generation", "alice", "west", "game_1", "west-process-001", 2, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				allowed, err := store.checkPlayerWriteAuthority(t.Context(),
+					&pb.ProtoInternal{Src: tc.instance, GameProcessId: []byte(tc.process)},
+					&pb.ProfileRequest{PlayerId: tc.player, AuthorityCheck: &pb.WriteAuthorityCheck{
+						Partition: tc.partition, Generation: tc.generation,
+					}})
+				if err != nil || allowed != tc.allowed {
+					t.Fatalf("授权结果 = %t, err = %v，预期 %t", allowed, err, tc.allowed)
+				}
+			})
+		}
+	})
 	t.Run("timeout", func(t *testing.T) {
 		dsn := newMySQLTestDatabase(t)
 		db := openMySQLMigrationTestDB(t, dsn)

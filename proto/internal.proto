@@ -22,6 +22,8 @@ message ProtoInternal {
     // 仅受信 Game 的归属回复和 Gate 的登录交接使用，不来自客户端帧。
     string LoginPlayer = 13;
     string LoginPartition = 14;
+    // Game 在握手声明本次启动的随机 ID；只有 Proxy 可在转发时设置此字段。
+    bytes GameProcessId = 15;
 }
 
 enum RouteStatus {
@@ -58,6 +60,13 @@ message ProfileRequest {
     // 非空时使用领域操作；旧存档字段留空。
     string operation = 5;
     bytes payload = 6;
+    // 只读授权检查。分区和代次是声明值，DB 必须使用 MySQL 独立验证。
+    WriteAuthorityCheck authority_check = 7;
+}
+
+message WriteAuthorityCheck {
+    string partition = 1;
+    uint64 generation = 2;
 }
 
 message ProfileResponse {
@@ -67,6 +76,7 @@ message ProfileResponse {
     bool conflict = 4;
     string operation = 5;
     bytes payload = 6;
+    bool write_authorized = 7;
 }
 
 message GateToProxy {

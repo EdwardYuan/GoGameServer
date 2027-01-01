@@ -24,11 +24,12 @@ var (
 // ProxyLink 同时只维护一条到 Proxy 的出站连接。收到消息时传给回调的发送函数
 // 只绑定当前连接，不会使用重连后的新连接。接收回调不能阻塞。
 type ProxyLink struct {
-	name    string
-	receive func(*pb.ProtoInternal, func([]byte) error)
-	ctx     context.Context
-	cancel  context.CancelFunc
-	done    chan struct{}
+	name          string
+	gameProcessID []byte
+	receive       func(*pb.ProtoInternal, func([]byte) error)
+	ctx           context.Context
+	cancel        context.CancelFunc
+	done          chan struct{}
 
 	mu      sync.Mutex
 	started bool
@@ -98,6 +99,11 @@ func NewProxyLink(name string, receive func(*pb.ProtoInternal, func([]byte) erro
 		minBackoff: 100 * time.Millisecond, maxBackoff: 3 * time.Second, queueSize: 64,
 		jitter: func(d time.Duration) time.Duration { return d/2 + rand.N(d-d/2) },
 	}
+}
+
+// SetGameProcessID 由 Game 在 Start 前调用，断线重连继续使用同一启动标识。
+func (l *ProxyLink) SetGameProcessID(id []byte) {
+	l.gameProcessID = append([]byte(nil), id...)
 }
 
 // Start 要求首次握手成功；只有首次握手成功后的断线才会触发重连。
@@ -205,7 +211,7 @@ func (l *ProxyLink) handshake(conn net.Conn) error {
 	if err := conn.SetDeadline(time.Now().Add(l.timeout)); err != nil {
 		return err
 	}
-	packet, err := codec.EncodeMessage(&pb.ProtoInternal{Cmd: pb.InternalProxySync, Dst: l.name})
+	packet, err := codec.EncodeMessage(&pb.ProtoInternal{Cmd: pb.InternalProxySync, Dst: l.name, GameProcessId: l.gameProcessID})
 	if err != nil {
 		return err
 	}

@@ -37,6 +37,11 @@ type routedMessage struct {
 	msg  *pb.ProtoInternal
 }
 
+type proxyIdentity struct {
+	name          string
+	gameProcessID []byte
+}
+
 // proxyConn 让两种监听方式复用相同的握手、路由和过载处理。
 type proxyConn interface {
 	io.Writer
@@ -137,16 +142,24 @@ func (p *ServiceProxy) handleFrame(frame []byte, c proxyConn) gnet.Action {
 		lib.LogIfError(err, "ServiceProxy unmarshal message error")
 		return gnet.Close
 	}
-	name, _ := c.Context().(string)
+	identity, _ := c.Context().(proxyIdentity)
+	name := identity.name
 	if msg.Cmd == pb.InternalProxySync {
 		role := p.routingRole(msg.Dst)
 		_, business := p.businessRoles[role]
 		if p.Draining() || name != "" || (role != "gate" && role != "game" && role != "login" && role != "dbserver" && !business) {
 			return gnet.Close
 		}
-		if peer, ok := c.(*proxyTLSConn); ok && !peer.matchesService(msg.Dst) {
-			lib.SugarLogger.Warn("Proxy 拒绝证书身份与握手实例不一致的连接")
+		if len(msg.GameProcessId) != 0 && (role != "game" || len(msg.GameProcessId) != 16) {
 			return gnet.Close
+		}
+		var gameProcessID []byte
+		if peer, ok := c.(*proxyTLSConn); ok {
+			if !peer.matchesService(msg.Dst) {
+				lib.SugarLogger.Warn("Proxy 拒绝证书身份与握手实例不一致的连接")
+				return gnet.Close
+			}
+			gameProcessID = msg.GameProcessId
 		}
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -159,7 +172,7 @@ func (p *ServiceProxy) handleFrame(frame []byte, c proxyConn) gnet.Action {
 			lib.LogIfError(err, "Proxy handshake confirmation")
 			return gnet.Close
 		}
-		c.SetContext(msg.Dst)
+		c.SetContext(proxyIdentity{name: msg.Dst, gameProcessID: gameProcessID})
 		p.ServiceConnections[msg.Dst] = c
 		lib.SugarLogger.Infof("Proxy bound service %s", msg.Dst)
 		return gnet.None
@@ -226,6 +239,10 @@ func (p *ServiceProxy) handleFrame(frame []byte, c proxyConn) gnet.Action {
 	}
 	// 以当前有效连接绑定的服务名作为来源，不使用对端填写的 Src。
 	msg.Src = name
+	msg.GameProcessId = nil
+	if msg.Cmd == pb.InternalProfileRequest {
+		msg.GameProcessId = identity.gameProcessID
+	}
 	correlated := (msg.Cmd == pb.InternalProxyToGame || msg.Cmd == pb.InternalAuthRequest ||
 		msg.Cmd == pb.InternalProfileRequest || msg.Cmd == pb.InternalBusinessRequest) && msg.RequestId != 0
 	if correlated && msg.AdmissionExpired() {
@@ -303,7 +320,8 @@ func (p *ServiceProxy) OnClose(c gnet.Conn, _ error) gnet.Action {
 }
 
 func (p *ServiceProxy) unbind(c proxyConn) {
-	name, _ := c.Context().(string)
+	identity, _ := c.Context().(proxyIdentity)
+	name := identity.name
 	p.mu.Lock()
 	if p.ServiceConnections[name] == c {
 		delete(p.ServiceConnections, name)

@@ -82,19 +82,43 @@ GGS_MYSQL_EXPECTED_DSN=runtime:password@tcp(127.0.0.1:3306)/ggs
 ./bin/GoGameServer --config bin/config/config.toml --cpuprofile= run dbserver 1
 ```
 
-当前框架 schema 为 v1，DB 启动要求版本精确匹配。未来升级 schema 时，默认先摘流并排空旧 DB，再迁移和启动新版；若要滚动发布，须事先验证旧进程继续运行、重启和回滚在过渡期的兼容性。`dbserver` 在连接及 schema 检查通过前不会连接 Proxy 或注册 etcd；失败时退出，不回退到 bbolt。
+当前框架 schema 为 v2，支持从 v1 升级，保留已有存档。DB 启动要求版本精确匹配。默认先摘流并排空旧 DB，再迁移和启动新版；若要滚动发布，须事先验证旧进程继续运行、重启和回滚在过渡期的兼容性。`dbserver` 在连接及 schema 检查通过前不会连接 Proxy 或注册 etcd；失败时退出，不回退到 bbolt。
+
+从 v1 升级时，迁移账号还需 `schema_version` 的 `UPDATE`、两个新表的 `CREATE` 和 `SELECT`，以及 `partition_write_authority` 的 `REFERENCES`。运行账号对两个新表只需 `SELECT`。授权初始化用单独的运维账号执行；本地初始化脚本会更新迁移和运行账号的权限。
 
 同一数据库上的迁移命令会串行执行，等待锁计入 30 秒超时。MySQL 多条 DDL 不在同一事务内，恢复步骤如下：
 
 1. 保持流量关闭，确认指向正确实例，备份当前数据库。用 `SELECT version FROM schema_version WHERE id = 1` 检查版本（表或记录可能尚不存在），对照 `src/service_db/migrations/` 下的 SQL，用 `SHOW CREATE TABLE` 核对已存在的表和约束。
 2. 若表定义一致，只缺少后续表或版本记录，用原迁移账号再次执行 `GoGameServer migrate`。建表可重放，每一步都在检查表后才记录版本。若定义不一致，先按备份和迁移文件修复或恢复到已知版本，再重试；不要通过手改版本记录跳过迁移。
-3. 确认迁移成功、版本为 1，使用运行账号启动 DB，等待就绪后恢复流量。
+3. 确认迁移成功、版本为 2，使用运行账号启动 DB，等待就绪后恢复流量。
 
 默认连接池最多 8 个连接、保留最多 4 个空闲连接，连接最长使用 5 分钟。启动检查限时 5 秒；DSN 的 `timeout`、`readTimeout`、`writeTimeout` 默认也为 5 秒，可在 DSN 中覆盖。
 
 本地存储和迁移集成测试：给测试专用 MySQL 实例设置 `GOGAMESERVER_TEST_MYSQL_DSN`，执行 `go test -race ./src/service_db -run '^(TestMySQLStore|TestMySQLMigration)$' -count=1`。测试账号需要创建和删除临时库、建表及创建触发器的权限。Go CI 使用 MySQL 8.4 服务容器运行相同测试。
 
 完整的 Gate → Proxy → Game → DB/MySQL 真实进程自动验收仍是发布门槛；当前测试覆盖 MySQL 迁移和存档。
+
+### 首次初始化分区写入授权（5.1）
+
+v2 迁移只创建表。现有存档写入尚未接入事务内校验，**不要启用跨实例接管**。etcd 继续服务登录路由；DB 的授权检查只使用 MySQL。
+
+1. 保持客户端流量关闭，升级 Proxy、Game、Gate 和 DB。使用 Proxy mTLS，按实例发放证书。记录分区当前 Game 启动日志中的实例名与 32 位十六进制进程标识。同一进程重连 Proxy 保持标识，同名 Game 重启会生成新标识。明文链路可继续用于原有本地流程，但不能通过授权检查。
+2. 在归属稳定时，从受信的 etcd `player-owners/` 记录导出玩家与分区映射：key 后缀是无填充的 Base64 URL 编码玩家 ID，value 是逻辑分区。用稳定玩家 ID 与 MySQL 现有存档逐一核对。对缺失、冲突或无效的归属，先用受信业务记录核实并补齐；不要用请求自报分区或当前散列重新推算旧玩家。领域资源由游戏从受信业务登记初始化，后续须在业务事务中核验。
+3. 用运维账号按分区事务初始化，先插入授权记录，再导入该分区的绑定。以下是参数化 SQL 示例（`?` 表示运维工具绑定的参数）：
+
+   ```sql
+   START TRANSACTION;
+   INSERT INTO partition_write_authority
+       (partition_id, generation, game_instance, process_id, operation_id)
+       VALUES (?, 1, ?, UNHEX(?), ?);
+   INSERT INTO player_partition_bindings (player_id, partition_id) VALUES (?, ?);
+   COMMIT;
+   ```
+
+   给每次初始化分配独立操作 ID。批量导入须在提交前检查错误，失败时回滚。重跑前核对已有行：完全一致可视为已初始化；冲突则停止调查，不覆盖记录、不重置代次。后续更换写入者（包括同名重启）须推进到更高代次，不能复用初始化语句重授旧代次；交接入口将在 5.3 提供。
+4. 检查现有存档没有缺失绑定，例如使用 `player_profiles LEFT JOIN player_partition_bindings USING (player_id)`，筛选绑定表 `player_id IS NULL`。游戏集成可在 Game 循环外调用 `CheckPlayerWriteAuthority`，传入玩家和预期代次，其分区来自 Game 本地配置。未绑定的新玩家检查结果为拒绝，须先完成受信绑定。检查结果只反映查询时刻，不能作为后续事务的写入许可。
+
+Proxy 在 mTLS 握手时校验证书实例名，并把 Game 启动标识绑定到该连接。转发到 DB 时，Proxy 覆盖来源实例名和进程标识；Gate 和客户端不传递授权身份。此机制依赖受信服务进程及其实例证书，不能隔离已控制同名服务凭证和进程的攻击者。
 
 ## 存活、就绪与停机
 

@@ -55,7 +55,8 @@ func TestProxyRouting(t *testing.T) {
 		select {
 		case route := <-p.forward:
 			if route.conn != conn || route.msg.Cmd != cmd || route.msg.Src != src ||
-				route.msg.Dst != dst || route.msg.SessionId != 42 || !bytes.Equal(route.msg.Data, []byte("payload")) {
+				route.msg.Dst != dst || route.msg.SessionId != 42 || len(route.msg.GameProcessId) != 0 ||
+				!bytes.Equal(route.msg.Data, []byte("payload")) {
 				t.Fatalf("unexpected forwarding destination or envelope: %v", route.msg)
 			}
 		default:
@@ -76,7 +77,7 @@ func TestProxyRouting(t *testing.T) {
 			t.Fatalf("unexpected control frame: %v (%v)", msg, err)
 		}
 	}
-	request := &pb.ProtoInternal{Cmd: pb.InternalGateToProxy, Src: "gate_9", Dst: "game_1", SessionId: 42, Data: []byte("payload")}
+	request := &pb.ProtoInternal{Cmd: pb.InternalGateToProxy, Src: "gate_9", Dst: "game_1", SessionId: 42, Data: []byte("payload"), GameProcessId: make([]byte, 16)}
 	if feed(game, syncMsg("game_1")) != gnet.None || feed(new(routingConn), request) != gnet.Close ||
 		feed(game, request) != gnet.Close || len(p.forward) != 0 {
 		t.Fatal("Proxy must not forward messages from unbound connections or the wrong service role")
@@ -159,4 +160,24 @@ func TestProxyRouting(t *testing.T) {
 		t.Fatal("expired request was forwarded or closed the Gate")
 	}
 	checkFailure(pb.RouteStatus_ROUTE_DEADLINE_EXCEEDED)
+
+	db := new(routingConn)
+	feed(db, syncMsg("dbserver_1"))
+	profile := &pb.ProtoInternal{Cmd: pb.InternalProfileRequest, Src: "game_9", Dst: "dbserver_1",
+		RequestId: 456, DeadlineUnixMilli: time.Now().Add(time.Minute).UnixMilli(), GameProcessId: make([]byte, 16)}
+	if feed(game, profile) != gnet.None || len(p.forward) != 1 {
+		t.Fatal("legacy profile routing must still work")
+	}
+	if route := <-p.forward; route.msg.Src != "game_1" || len(route.msg.GameProcessId) != 0 {
+		t.Fatal("a plaintext Game connection cannot provide a trusted process identity")
+	}
+	// Model the identity installed by a successful mTLS handshake.
+	processID := []byte("bound-process-id")
+	game.SetContext(proxyIdentity{name: "game_1", gameProcessID: processID})
+	if feed(game, profile) != gnet.None || len(p.forward) != 1 {
+		t.Fatal("profile request was not forwarded")
+	}
+	if route := <-p.forward; route.msg.Src != "game_1" || !bytes.Equal(route.msg.GameProcessId, processID) {
+		t.Fatal("DB must receive the connection-bound process identity")
+	}
 }

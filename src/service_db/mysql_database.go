@@ -20,12 +20,15 @@ const (
 	// mysqlDSNEnv 和 mysqlExpectedDSNEnv 用于从环境变量读取 MySQL 连接配置。
 	mysqlDSNEnv         = "GGS_MYSQL_DSN"
 	mysqlExpectedDSNEnv = "GGS_MYSQL_EXPECTED_DSN"
-	mysqlSchemaVersion  = 1
+	mysqlSchemaVersion  = 2
 	mysqlStartupLimit   = 5 * time.Second
 )
 
 //go:embed migrations/0001_player_profiles.sql
 var initialMySQLMigration string
+
+//go:embed migrations/0002_write_authority.sql
+var writeAuthorityMySQLMigration string
 
 func openMySQLPool(dsn string, migrate bool) (*sql.DB, error) {
 	cfg, err := parseMySQLDSN(dsn, mysqlDSNEnv)
@@ -139,7 +142,26 @@ func checkMySQLSchema(ctx context.Context, db mysqlSchemaQueryer) error {
 	if version != mysqlSchemaVersion {
 		return incompatibleMySQLVersion(version)
 	}
-	return verifyMySQLProfileTable(ctx, db)
+	if err := verifyMySQLProfileTable(ctx, db); err != nil {
+		return err
+	}
+	return verifyMySQLAuthorityTables(ctx, db)
+}
+
+func verifyMySQLAuthorityTables(ctx context.Context, db mysqlSchemaQueryer) error {
+	for _, query := range []string{
+		"SELECT partition_id, generation, game_instance, process_id, operation_id FROM partition_write_authority LIMIT 0",
+		"SELECT player_id, partition_id FROM player_partition_bindings LIMIT 0",
+	} {
+		rows, err := db.QueryContext(ctx, query)
+		if err == nil {
+			err = rows.Close()
+		}
+		if err != nil {
+			return mysqlOperationError("检查 MySQL 写入授权表", err)
+		}
+	}
+	return nil
 }
 
 func incompatibleMySQLVersion(version uint32) error {
@@ -202,23 +224,36 @@ func migrateMySQLConfig(ctx context.Context, cfg *mysql.Config) error {
 	switch {
 	case errors.Is(err, errMySQLSchemaMissing), errors.Is(err, errMySQLVersionMissing):
 		// An earlier attempt may have committed DDL without recording v1.
+		if _, err := conn.ExecContext(ctx, initialMySQLMigration); err != nil {
+			return mysqlOperationError("执行 MySQL 迁移 0001", err)
+		}
+		if err := verifyMySQLProfileTable(ctx, conn); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, "INSERT INTO schema_version (id, version) VALUES (1, 1)"); err != nil {
+			return mysqlOperationError("执行 MySQL 迁移 0001：写入版本", err)
+		}
+	case version == 1 && err == nil:
 	case err != nil:
 		return err
 	case version == mysqlSchemaVersion:
-		return verifyMySQLProfileTable(ctx, conn)
+		return checkMySQLSchema(ctx, conn)
 	default:
 		return incompatibleMySQLVersion(version)
 	}
 
-	if _, err := conn.ExecContext(ctx, initialMySQLMigration); err != nil {
-		return mysqlOperationError("执行 MySQL 迁移 0001", err)
-	}
 	if err := verifyMySQLProfileTable(ctx, conn); err != nil {
 		return err
 	}
-	// DDL implicitly commits. Record v1 only after the tables exist.
-	if _, err := conn.ExecContext(ctx, "INSERT INTO schema_version (id, version) VALUES (1, ?)", mysqlSchemaVersion); err != nil {
-		return mysqlOperationError("执行 MySQL 迁移 0001：写入版本", err)
+	if _, err := conn.ExecContext(ctx, writeAuthorityMySQLMigration); err != nil {
+		return mysqlOperationError("执行 MySQL 迁移 0002", err)
+	}
+	if err := verifyMySQLAuthorityTables(ctx, conn); err != nil {
+		return err
+	}
+	// DDL implicitly commits; a rerun resumes from v1 until both tables exist.
+	if _, err := conn.ExecContext(ctx, "UPDATE schema_version SET version = 2 WHERE id = 1 AND version = 1"); err != nil {
+		return mysqlOperationError("执行 MySQL 迁移 0002：写入版本", err)
 	}
 	return checkMySQLSchema(ctx, conn)
 }

@@ -43,6 +43,27 @@ func (c *storageClient) Save(ctx context.Context, id string, expected uint64, na
 	return c.request(ctx, &pb.ProfileRequest{PlayerId: id, Save: true, ExpectedRevision: expected, Name: name})
 }
 
+// CheckPlayerWriteAuthority reports whether this process currently holds the
+// specified generation for a player in its local partition. Call after Start
+// with a deadline, outside the Game loop. It cannot authorize a later write.
+func (gs *GameServer) CheckPlayerWriteAuthority(ctx context.Context, player string, generation uint64) (bool, error) {
+	client, ok := gs.store.(*storageClient)
+	if !ok || gs.partition == "" || generation == 0 || player == "" || len(player) > 128 {
+		return false, errors.New("写入授权检查参数无效或未配置 DB 分区")
+	}
+	reply, err := client.exchange(ctx, &pb.ProfileRequest{
+		PlayerId:       player,
+		AuthorityCheck: &pb.WriteAuthorityCheck{Partition: gs.partition, Generation: generation},
+	})
+	if err != nil {
+		return false, err
+	}
+	if reply.PlayerId != player {
+		return false, invalidStorageResponse(false)
+	}
+	return reply.WriteAuthorized, nil
+}
+
 func (c *storageClient) request(ctx context.Context, req *pb.ProfileRequest) (game.Profile, error) {
 	var zero game.Profile
 	res, err := c.exchange(ctx, req)

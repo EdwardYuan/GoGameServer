@@ -2,6 +2,7 @@ package service_game
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"sync"
 	"time"
@@ -147,9 +148,15 @@ func (gs *GameServer) Start() (err error) {
 	if gs.registration, err = service_common.RegisterService(config.EtcdUrl, info); err != nil {
 		return err
 	}
+	var processID [16]byte
+	if _, err = rand.Read(processID[:]); err != nil {
+		return fmt.Errorf("生成 Game 启动标识: %w", err)
+	}
+	gs.proxy.SetGameProcessID(processID[:])
 	if err = gs.proxy.Start(config.ProxyAddr); err != nil {
 		return err
 	}
+	lib.SugarLogger.Infof("Game 实例=%s 分区=%s 进程标识=%x", gs.Name, gs.partition, processID)
 	gs.done = make(chan struct{})
 	go gs.Run()
 	return
