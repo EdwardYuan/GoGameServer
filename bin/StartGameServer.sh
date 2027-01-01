@@ -25,9 +25,11 @@ config_value() {
   awk -F '=' -v section="[$section]" -v key="$key" '
     $0 == section { in_section = 1; next }
     /^\[/ { in_section = 0 }
-    in_section && $1 == key {
-      gsub(/[[:space:]\"]/, "", $2)
-      print $2
+    in_section && $1 ~ ("^[[:space:]]*" key "[[:space:]]*$") {
+      value = substr($0, index($0, "=") + 1)
+      sub(/[[:space:]]*#.*/, "", value)
+      gsub(/[[:space:]\"]/, "", value)
+      print value
       exit
     }
   ' "$CONFIG_FILE"
@@ -46,7 +48,59 @@ port_from_addr() {
 is_port_open() {
   local host="$1"
   local port="$2"
-  bash -c ":</dev/tcp/$host/$port" >/dev/null 2>&1
+  (:</dev/tcp/"$host"/"$port") >/dev/null 2>&1
+}
+
+etcd_ready() {
+  etcdctl --endpoints="$etcd_url" --dial-timeout=1s --command-timeout=1s \
+    endpoint health >/dev/null 2>&1
+}
+
+start_etcd() {
+  if is_port_open "$etcd_host" "$etcd_port"; then
+    if command -v etcdctl >/dev/null && ! etcd_ready; then
+      echo "etcd health check failed for $etcd_url"
+      return 1
+    fi
+    echo "using existing etcd at $etcd_url"
+    return 0
+  fi
+
+  if [[ "$etcd_url" != http://* || ( "$etcd_host" != 127.0.0.1 && "$etcd_host" != localhost ) ]]; then
+    echo "etcd is not reachable at $etcd_url; start the configured etcd first"
+    return 1
+  fi
+  if ! command -v etcd >/dev/null || ! command -v etcdctl >/dev/null; then
+    echo "install etcd and etcdctl to start local etcd automatically"
+    return 1
+  fi
+
+  local peer_port=$((10#$etcd_port + 1))
+  if ((peer_port > 65535)); then
+    peer_port=65534
+  fi
+  local peer_url="http://127.0.0.1:$peer_port"
+  local log_file="log/etcd.bootstrap.log"
+  local pid attempt
+  echo "starting etcd..."
+  etcd --name local --data-dir "data/etcd-$etcd_port" \
+    --listen-client-urls "$etcd_url" --advertise-client-urls "$etcd_url" \
+    --listen-peer-urls "$peer_url" --initial-advertise-peer-urls "$peer_url" \
+    --initial-cluster "local=$peer_url" >"$log_file" 2>&1 &
+  pid=$!
+  STARTED_PIDS+=("$pid")
+
+  for ((attempt = 1; attempt <= 30; attempt++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    if etcd_ready; then
+      echo "etcd is ready at $etcd_url"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "etcd failed to start at $etcd_url; last log lines from $log_file:"
+  tail -n 40 "$log_file" || true
+  return 1
 }
 
 wait_for_port() {
@@ -108,13 +162,22 @@ proxy_addr="$(config_value proxy addr)"
 proxy_host="$(host_from_addr "$proxy_addr")"
 proxy_port="$(port_from_addr "$proxy_addr")"
 etcd_addr="$(config_value etcd endpoints)"
-etcd_host="$(host_from_addr "$etcd_addr")"
-etcd_port="$(port_from_addr "$etcd_addr")"
-
-if ! is_port_open "$etcd_host" "$etcd_port"; then
-  echo "warning: etcd is not reachable on $etcd_host:$etcd_port; proxy may fail to start"
+etcd_url="$etcd_addr"
+if [[ "$etcd_url" != *://* ]]; then
+  etcd_url="http://$etcd_url"
+fi
+if [[ ! "$etcd_url" =~ ^https?://([[:alnum:]._-]+):([0-9]{1,5})$ ]]; then
+  echo "expected a single etcd host:port in $CONFIG_FILE"
+  exit 1
+fi
+etcd_host="${BASH_REMATCH[1]}"
+etcd_port="${BASH_REMATCH[2]}"
+if ((10#$etcd_port < 1 || 10#$etcd_port > 65535)); then
+  echo "invalid etcd port: $etcd_port"
+  exit 1
 fi
 
+start_etcd
 start_service proxy 0 "$proxy_host" "$proxy_port"
 start_service gate 0 "$gate_host" "$gate_port"
 
