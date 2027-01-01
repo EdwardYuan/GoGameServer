@@ -27,6 +27,16 @@ jobs:
         uses: actions/checkout@v4
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
+      - name: Extract Mermaid runtime architecture
+        run: |
+          awk '
+            /^## 1\. 运行架构$/ { section = 1; next }
+            section && /^## / { exit }
+            section && /^```mermaid$/ { diagram = 1; next }
+            diagram && /^```$/ { complete = 1; exit }
+            diagram { print; if (NF) nonempty = 1 }
+            END { if (!complete || !nonempty) exit 1 }
+          ' docs/architecture.md > site/runtime-architecture.mmd
       - name: Upload site artifact
         uses: actions/upload-pages-artifact@v3
         with:
