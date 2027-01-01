@@ -36,3 +36,4 @@ docs/design/
 /.local-stack/
 src/run/m7_1_e2e_test.go
 src/run/m7_2_e2e_test.go
+bin/data/etcd-2359/member/
