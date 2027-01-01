@@ -16,9 +16,11 @@ func init() {
 	var timeout, drain time.Duration
 	var expected uint64
 	var instance, process string
+	var metrics bool
 	handoff := &cobra.Command{Use: "handoff", Short: "发起、查询或恢复分区写入权交接"}
 	handoff.PersistentFlags().StringVar(&endpoint, "etcd", "", "交接的 etcd endpoint（默认读取配置）")
 	handoff.PersistentFlags().DurationVar(&timeout, "timeout", 30*time.Second, "本次命令超时；超时后可恢复")
+	handoff.PersistentFlags().BoolVar(&metrics, "metrics", false, "将本次命令的 Prometheus 阶段指标写到 stderr")
 	run := func(action string) func(*cobra.Command, []string) error {
 		return func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
@@ -35,6 +37,9 @@ func init() {
 				return err
 			}
 			defer controller.Close()
+			if metrics {
+				defer controller.WriteMetrics(cmd.ErrOrStderr())
+			}
 			partition, id := args[0], ""
 			if len(args) == 2 {
 				id = args[1]
@@ -43,7 +48,7 @@ func init() {
 			case "start":
 				err = controller.Start(ctx, partition, id, expected, service_common.GameWriter{Instance: instance, Process: process}, drain)
 			case "resume":
-				err = controller.Resume(ctx, partition, id)
+				err = controller.Recover(ctx, partition, id)
 			}
 			if err != nil {
 				return err

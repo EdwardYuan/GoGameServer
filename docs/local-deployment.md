@@ -239,6 +239,30 @@ Gate 的 `[gamegate].target` 仅指定首跳 Game；留空时从在线目录轮�
 
 etcd 的 `partition-handoffs/` 是已交接分区的路由和暂停状态来源，`partition-handoff-operations/` 持久化操作记录。运维身份需要这两个前缀的读写权限，以及 `services/` 的读权限、就绪前缀的读权限和摘流确认前缀的读写权限。Gate 需读路由状态和 `partition-handoff-ready/`；Game 需读自身分区状态，并可写自己分区下的 `partition-handoff-ready/`、`partition-handoff-drained/`。为不同实例细分权限时，把就绪写权限限定在该实例的子前缀。不要向 Game 或 Gate 授予交接状态写权限。
 
+### 灰度、停用与备份恢复（5.4）
+
+**灰度。** 先备份 MySQL 与 etcd，停止接流并排空旧 DB，迁移 schema，再启动已升级的 Proxy、DB、Game、Gate。核对实例证书、MySQL 分区绑定和写入覆盖（包括领域事务、后台任务、停机排空及直连 SQL）。对能写同一个权威库的所有 DB 同时启用 `GGS_MYSQL_REQUIRE_WRITE_AUTHORITY=1`；该开关按 DB 进程生效，不能用兼容 DB 给同库的其他分区接流。通过初始化授权和业务写入检查后恢复原路由，再按分区安排交接。先选试点分区，按目标延迟预算和实际负载验证后逐批扩大。
+
+**停用。** 暂停发起交接或撤销运维账号的交接权限，保留当前权威写入者、MySQL 强制校验和 etcd 已发布路由。若有进行中的操作，先查询 SQL 是否已推进；能恢复时用原操作 ID 完成，目标不可恢复时按更高代次另起交接。需要停流时在 Gate 入口停止接入并关闭现有连接，同时停掉后台写入者和直连任务。不要回退到会绕过写入校验的版本、删除交接记录或重用旧代次。
+
+**备份与恢复。**
+
+1. 在停写且没有进行中交接的维护窗口记录一致恢复点，备份权威 MySQL（含领域表、分区授权、玩家绑定）和 etcd（含 `player-owners/`、交接及操作记录），记录 schema、MySQL binlog/GTID 恢复位置和每个分区的代次高水位。之后要保留可独立核验后续提交的记录，例如归档 binlog 或独立的高水位日志；运维 CLI 的成功输出不能覆盖已提交但响应丢失的交接。
+2. 恢复时保持 Gate 入口关闭，停止 Game、DB 以及后台或直连写入者，隔离旧进程对恢复库和恢复后 etcd 的访问。将 MySQL 恢复到独立实例，使用 binlog 按恢复目标重放并检查 schema、存档、领域数据和绑定。对每个分区核对恢复值、故障前最后提交记录和外部高水位，取其中最大值作为下限。无法确定最后可能提交的代次，或代次已耗尽时，保持停写。
+3. 使用隔离的新 etcd 集群重建目录，只从备份迁入已核对的持久玩家归属及其他业务所需的持久数据。旧服务注册、就绪租约和交接路由留在备份中供审计。保持入口关闭，启动新 Gate/DB/Proxy 和非待命 Game，并为每个分区配置**严格高于高水位**的代次；取得新的启动标识后，用运维账号在事务中更新恢复库中的 `partition_write_authority`，写入新进程、新代次和独立恢复操作 ID，并核对更新行数和玩家绑定。新 etcd 上由新 Game 注册该分区路由，DB 继续强制校验。
+4. 从隔离验收入口核对每个分区的 MySQL 授权、Game 启动标识、etcd 注册和 Gate 路由。经各 Gate 重连并读到恢复点的预期存档，发起授权测试写入并确认旧凭据/代次无法写入，再恢复业务流量。
+
+**真实链路演练。** Linux 上从仓库根目录执行（需要 MySQL 8.4 服务端与客户端、etcd、OpenSSL、Go 和 protobuf 工具）：
+
+```sh
+GGS_DRILL_MAX_INTERRUPTION_MS=5000 GGS_DRILL_WRITES=100 \
+  ./scripts/drill-handoff.sh
+```
+
+脚本创建独立的 MySQL 数据目录、etcd 数据目录和 mTLS 证书，启动双 Gate、双 Game、Proxy 和 DB。它验证写档与重复请求、计划摘流、两个 Gate 重连读档、经过真实 Proxy 的旧代次请求被 DB 拒绝，以及隔离恢复副本保留存档。输出目录包含日志、指标与恢复用 SQL；默认占用回环 TCP 端口 `19000`–`19010`，可用 `GGS_DRILL_BASE_PORT` 调整。重连耗时从发起命令起计到指定 Gate 成功登录并读档，包含命令和探测开销。脚本只施加可调的串行写入基线；上线验收还须用目标环境的并发、写入比例、锁竞争与中断预算重复验证。
+
+**观测。** 用 `handoff start/resume --metrics` 把本次调用的 Prometheus 指标写到 stderr，stdout 仍是 JSON 状态。阶段包括 `handoff_drain`（确认或超时）、`handoff_generation_update`（MySQL 条件更新，含排他锁等待）、`handoff_target_ready`（观察到新代次至完成发布）、`handoff_recovery`（恢复命令）。进程重启后的阶段从新调用所观察到的状态开始计时；端到端时长使用客户端的重连读档指标。DB `/metrics` 提供 `db_authority_lock` 和 `db_player_binding_lock`（锁定读的总耗时，含执行及网络开销），以及 `db_queue_wait`、`ggs_queue_depth`、`db_save` 或 `db_storage_execute` 的 `write_authority_lost` 次数。以试点实际数据评估中断预算、拒绝原因和 DB 排队。
+
 ## Proxy 内部链路 mTLS
 
 在 Proxy、Gate、Game、Login 和 DB 进程分别设置 `GGS_PROXY_TLS=mtls`、`GGS_PROXY_TLS_CA_FILE`、`GGS_PROXY_TLS_CERT_FILE` 和 `GGS_PROXY_TLS_KEY_FILE`。文件使用 PEM 格式。为内部链路使用专用 CA，为每个实例签发独立证书和私钥：

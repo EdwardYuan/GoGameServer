@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"strings"
@@ -17,8 +18,21 @@ import (
 )
 
 type HandoffController struct {
-	db   *sql.DB
-	etcd *clientv3.Client
+	db      *sql.DB
+	etcd    *clientv3.Client
+	metrics service_common.ServerCommon
+}
+
+func (c *HandoffController) WriteMetrics(w io.Writer) {
+	c.metrics.WriteRequestMetrics(w)
+}
+
+func (c *HandoffController) Recover(ctx context.Context, partition, id string) (err error) {
+	started := time.Now()
+	defer func() {
+		observeStage(&c.metrics, "handoff_recovery", started, err)
+	}()
+	return c.Resume(ctx, partition, id)
 }
 
 func OpenHandoffController(ctx context.Context, endpoint string) (*HandoffController, error) {
@@ -174,13 +188,22 @@ func (c *HandoffController) resumeMatching(ctx context.Context, existing service
 	return c.Resume(ctx, partition, id)
 }
 
-func (c *HandoffController) Resume(ctx context.Context, partition, id string) error {
+func (c *HandoffController) Resume(ctx context.Context, partition, id string) (err error) {
 	if !validHandoffKey(partition) || !validHandoffKey(id) {
 		return errors.New("无效的分区或操作 ID")
 	}
 	key, opKey := service_common.HandoffKey(partition), service_common.HandoffOperationKey(partition, id)
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
+	var drainStarted, readyStarted time.Time
+	defer func() {
+		if !drainStarted.IsZero() {
+			observeStage(&c.metrics, "handoff_drain", drainStarted, err)
+		}
+		if !readyStarted.IsZero() {
+			observeStage(&c.metrics, "handoff_target_ready", readyStarted, err)
+		}
+	}()
 	for {
 		op, opRev, err := service_common.ReadHandoff(ctx, c.etcd, opKey)
 		if err != nil {
@@ -209,17 +232,30 @@ func (c *HandoffController) Resume(ctx context.Context, partition, id string) er
 		}
 		switch {
 		case writer == state.Old:
+			if drainStarted.IsZero() {
+				drainStarted = time.Now()
+			}
 			ack, err := c.etcd.Get(ctx, service_common.HandoffDrainedKey(partition, id))
 			if err != nil {
 				return err
 			}
-			if len(ack.Kvs) == 1 && string(ack.Kvs[0].Value) == state.Old.Process || !time.Now().Before(state.Deadline) {
+			drained := len(ack.Kvs) == 1 && string(ack.Kvs[0].Value) == state.Old.Process
+			if drained || !time.Now().Before(state.Deadline) {
+				outcome := "timeout"
+				if drained {
+					outcome = "acknowledged"
+				}
+				c.metrics.Observe(nil, "handoff_drain", outcome, drainStarted)
+				drainStarted = time.Time{}
 				if err := c.advance(ctx, state); err != nil {
 					return err
 				}
 				continue
 			}
 		case writer == state.Target && operation == id:
+			if readyStarted.IsZero() {
+				readyStarted = time.Now()
+			}
 			checks, err := service_common.ReadyWriter(ctx, c.etcd, state)
 			if err != nil {
 				return err
@@ -252,11 +288,13 @@ func (c *HandoffController) Resume(ctx context.Context, partition, id string) er
 func (c *HandoffController) advance(ctx context.Context, state service_common.Handoff) error {
 	// UPDATE takes the exclusive lock on the same row used by protected writes.
 	// A lost response is resolved on Resume by reading the writer and operation ID.
+	started := time.Now()
 	_, err := c.db.ExecContext(ctx, `UPDATE partition_write_authority
 		SET generation = ?, game_instance = ?, process_id = UNHEX(?), operation_id = ?
 		WHERE partition_id = ? AND generation = ? AND game_instance = ? AND process_id = UNHEX(?)`,
 		state.Target.Generation, []byte(state.Target.Instance), state.Target.Process, []byte(state.ID),
 		[]byte(state.Partition), state.Old.Generation, []byte(state.Old.Instance), state.Old.Process)
+	observeStage(&c.metrics, "handoff_generation_update", started, err)
 	if err != nil {
 		return fmt.Errorf("推进 MySQL 写入代次: %w", err)
 	}

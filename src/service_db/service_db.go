@@ -290,6 +290,7 @@ func (s *ServiceDB) saveProfile(ctx context.Context, msg *pb.ProtoInternal, req 
 		return game.Profile{}, ErrWriteAuthorityLost
 	}
 	authority := requestWriteAuthority(msg, req)
+	authority.metrics = s.ServerCommon
 	return store.saveProfile(ctx, req.PlayerId, req.ExpectedRevision, req.Name, &authority)
 }
 

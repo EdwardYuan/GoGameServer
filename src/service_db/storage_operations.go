@@ -83,7 +83,9 @@ func (s *ServiceDB) runStorageOperation(ctx context.Context, j dbJob, req *pb.Pr
 			j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
 			return
 		}
-		payload, err = op.guarded(ctx, requestWriteAuthority(j.msg, req), req.Payload)
+		authority := requestWriteAuthority(j.msg, req)
+		authority.metrics = s.ServerCommon
+		payload, err = op.guarded(ctx, authority, req.Payload)
 	case s.requireWriteAuthority || req.WriteAuthority != nil:
 		j.reply(pb.RouteStatus_ROUTE_WRITE_AUTHORITY_LOST, nil)
 		return

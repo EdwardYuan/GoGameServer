@@ -5,8 +5,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"GoGameServer/src/pb"
+	"GoGameServer/src/service_common"
 )
 
 // ErrWriteAuthorityLost means the requested mutation was rejected before writing.
@@ -19,6 +21,7 @@ type WriteAuthority struct {
 	generation uint64
 	instance   string
 	processID  []byte
+	metrics    *service_common.ServerCommon
 }
 
 func requestWriteAuthority(msg *pb.ProtoInternal, req *pb.ProfileRequest) WriteAuthority {
@@ -26,7 +29,7 @@ func requestWriteAuthority(msg *pb.ProtoInternal, req *pb.ProfileRequest) WriteA
 	if claim.GetPartitionOnly() {
 		return WriteAuthority{}
 	}
-	return WriteAuthority{claim.GetPartition(), claim.GetGeneration(), msg.Src, bytes.Clone(msg.GameProcessId)}
+	return WriteAuthority{partition: claim.GetPartition(), generation: claim.GetGeneration(), instance: msg.Src, processID: bytes.Clone(msg.GameProcessId)}
 }
 
 func (a WriteAuthority) lock(ctx context.Context, tx *sql.Tx) error {
@@ -36,10 +39,12 @@ func (a WriteAuthority) lock(ctx context.Context, tx *sql.Tx) error {
 	var generation uint64
 	var instance string
 	var processID []byte
+	started := time.Now()
 	err := tx.QueryRowContext(ctx, `
 		SELECT generation, game_instance, process_id
 		FROM partition_write_authority WHERE partition_id = ? FOR SHARE`,
 		[]byte(a.partition)).Scan(&generation, &instance, &processID)
+	observeStage(a.metrics, "db_authority_lock", started, err)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrWriteAuthorityLost
 	}
@@ -57,11 +62,21 @@ func (a WriteAuthority) lock(ctx context.Context, tx *sql.Tx) error {
 func (a WriteAuthority) LockPlayer(ctx context.Context, tx *sql.Tx, player string) error {
 	return a.LockResource(ctx, tx, func(ctx context.Context, tx *sql.Tx) (string, error) {
 		var partition string
+		started := time.Now()
 		err := tx.QueryRowContext(ctx, `
 			SELECT partition_id FROM player_partition_bindings
 			WHERE player_id = ? FOR SHARE`, []byte(player)).Scan(&partition)
+		observeStage(a.metrics, "db_player_binding_lock", started, err)
 		return partition, err
 	})
+}
+
+func observeStage(metrics *service_common.ServerCommon, stage string, started time.Time, err error) {
+	outcome := "ok"
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		outcome = "error"
+	}
+	metrics.Observe(nil, stage, outcome, started)
 }
 
 // LockResource takes the authority row first. resolve must read the resource's
