@@ -3,6 +3,7 @@ package service_game
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"sync"
 	"time"
@@ -41,6 +42,7 @@ type GameServer struct {
 	registration *service_common.Registration
 	ownership    *service_common.PlayerOwnership
 	partition    string
+	handoff      *gameHandoff
 }
 
 type proxyRequest struct {
@@ -142,15 +144,17 @@ func (gs *GameServer) Start() (err error) {
 			return err
 		}
 	}
-	// 先取得实例和分区租约；未连接 Proxy 的目录候选仍不可路由。
-	info := service_common.NewServerInfo(int32(gs.Id), gs.Name, "game", config.GameServerAddr, 0)
-	info.Partition = gs.partition
-	if gs.registration, err = service_common.RegisterService(config.EtcdUrl, info); err != nil {
-		return err
-	}
 	var processID [16]byte
 	if _, err = rand.Read(processID[:]); err != nil {
 		return fmt.Errorf("生成 Game 启动标识: %w", err)
+	}
+	info := service_common.NewServerInfo(int32(gs.Id), gs.Name, "game", config.GameServerAddr, 0)
+	info.Partition = gs.partition
+	if err = gs.configureHandoff(&info, hex.EncodeToString(processID[:])); err != nil {
+		return err
+	}
+	if gs.registration, err = service_common.RegisterService(config.EtcdUrl, info); err != nil {
+		return err
 	}
 	gs.proxy.SetGameProcessID(processID[:])
 	if err = gs.proxy.Start(config.ProxyAddr); err != nil {
@@ -159,6 +163,9 @@ func (gs *GameServer) Start() (err error) {
 	lib.SugarLogger.Infof("Game 实例=%s 分区=%s 进程标识=%x", gs.Name, gs.partition, processID)
 	gs.done = make(chan struct{})
 	go gs.Run()
+	if gs.handoff != nil {
+		gs.authWorkers.Go(gs.runHandoff)
+	}
 	return
 }
 
@@ -172,6 +179,9 @@ func (gs *GameServer) Stop() {
 			<-gs.done
 		}
 		gs.authWorkers.Wait()
+		if gs.handoff != nil {
+			lib.LogIfError(gs.handoff.client.Close(), "关闭交接客户端")
+		}
 		if gs.ownership != nil {
 			lib.LogIfError(gs.ownership.Close(), "关闭玩家归属客户端")
 		}
@@ -188,6 +198,11 @@ func (gs *GameServer) Stop() {
 }
 
 func (gs *GameServer) Ready() bool {
+	return gs.transportReady() && (gs.handoff == nil || !gs.handoff.standby && gs.handoff.writer.Generation == 0 ||
+		time.Now().UnixNano() < gs.handoff.admitUntil.Load())
+}
+
+func (gs *GameServer) transportReady() bool {
 	return !gs.Draining() && gs.registration.Current() && gs.proxy.Ready() &&
 		(gs.loginService == nil || gs.rpc.directory.Candidate("login", gs.loginService.target) != "") &&
 		(gs.store == nil || gs.rpc.directory.Candidate("dbserver", config.StorageTarget) != "")
@@ -232,6 +247,9 @@ func (gs *GameServer) Run() {
 			if gs.sessions != nil {
 				gs.sessions.sweep(now)
 			}
+		case drain := <-gs.handoffDrains():
+			gs.closePartitionSessions()
+			drain <- len(gs.pendingProfiles) == 0
 		case request := <-gs.recvChan:
 			if gs.Draining() {
 				gs.handleDrainRequest(request)

@@ -36,7 +36,17 @@ jobs:
           ./scripts/gen-proto-go.sh
       - run: go build ./...
       - run: go vet ./...
-      - run: go test -race ./... -count=1
+      - run: |
+          etcd --data-dir "$RUNNER_TEMP/ggs-etcd" >"$RUNNER_TEMP/ggs-etcd.log" 2>&1 &
+          etcd_pid=$!
+          trap 'kill "$etcd_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..50}; do
+            if curl --fail --silent http://127.0.0.1:2379/health >/dev/null; then break; fi
+            sleep 0.2
+          done
+          curl --fail --silent http://127.0.0.1:2379/health
+          go test -race ./... -count=1
         env:
           GOGAMESERVER_MYSQL_E2E: "1"
+          GOGAMESERVER_TEST_ETCD_ENDPOINT: 127.0.0.1:2379
           GOGAMESERVER_TEST_MYSQL_DSN: root:integration-only@tcp(127.0.0.1:${{ job.services.mysql.ports[3306] }})/

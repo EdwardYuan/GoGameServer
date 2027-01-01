@@ -124,7 +124,7 @@ func (gs *GameServer) finishLogin(result *loginResult) error {
 		response = &sessionpb.Rejection{Code: "auth_busy"}
 	case result.err != nil || result.player == "" || len(result.player) > 128:
 		response = &sessionpb.Rejection{Code: "auth_unavailable"}
-	case result.partition != "" && result.partition != gs.partition:
+	case result.partition != "" && (result.partition != gs.partition || !gs.canAdmitPartition(a.ctx)):
 		if a.handoff {
 			response = &sessionpb.Rejection{Code: "ownership_unavailable"}
 			break

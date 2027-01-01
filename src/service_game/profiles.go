@@ -126,6 +126,10 @@ func (gs *GameServer) finishProfile(j *profileJob) {
 		lib.LogIfError(err, "发送存档结果失败")
 	}
 	gs.observeProfile(j, outcome)
+	if errors.Is(j.err, ErrStorageWriteAuthorityLost) && gs.sessions.connected[j.conn] == s {
+		lib.LogIfError(closeClient(j.conn, j.send), "关闭失去写入权的连接")
+		gs.sessions.expire(s)
+	}
 }
 
 func (gs *GameServer) observeIO(operation string, started time.Time, ctx context.Context, err error) {

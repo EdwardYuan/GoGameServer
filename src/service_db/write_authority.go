@@ -23,6 +23,9 @@ type WriteAuthority struct {
 
 func requestWriteAuthority(msg *pb.ProtoInternal, req *pb.ProfileRequest) WriteAuthority {
 	claim := req.GetWriteAuthority()
+	if claim.GetPartitionOnly() {
+		return WriteAuthority{}
+	}
 	return WriteAuthority{claim.GetPartition(), claim.GetGeneration(), msg.Src, bytes.Clone(msg.GameProcessId)}
 }
 
@@ -86,18 +89,31 @@ func (a WriteAuthority) LockResource(ctx context.Context, tx *sql.Tx, resolve fu
 func (s *mysqlStore) checkPlayerWriteAuthority(ctx context.Context, msg *pb.ProtoInternal, req *pb.ProfileRequest) (bool, error) {
 	check := req.GetAuthorityCheck()
 	if check.GetGeneration() == 0 || len(msg.GameProcessId) != 16 || msg.Src == "" ||
-		check.GetPartition() == "" || len(check.Partition) > 128 || req.PlayerId == "" || len(req.PlayerId) > 128 {
+		check.GetPartition() == "" || len(check.Partition) > 128 {
 		return false, nil
 	}
 	var authorized bool
-	err := s.db.QueryRowContext(ctx, `
+	var err error
+	if check.PartitionOnly {
+		if req.PlayerId != "" {
+			return false, nil
+		}
+		err = s.db.QueryRowContext(ctx, `SELECT TRUE FROM partition_write_authority
+			WHERE partition_id = ? AND game_instance = ? AND process_id = ? AND generation = ?`,
+			[]byte(check.Partition), []byte(msg.Src), msg.GameProcessId, check.Generation).Scan(&authorized)
+	} else {
+		if req.PlayerId == "" || len(req.PlayerId) > 128 {
+			return false, nil
+		}
+		err = s.db.QueryRowContext(ctx, `
 		SELECT TRUE
 		FROM player_partition_bindings AS b
 		JOIN partition_write_authority AS a ON a.partition_id = b.partition_id
 		WHERE b.player_id = ? AND b.partition_id = ?
 		  AND a.game_instance = ? AND a.process_id = ? AND a.generation = ?`,
-		[]byte(req.PlayerId), []byte(check.Partition), []byte(msg.Src), msg.GameProcessId, check.Generation,
-	).Scan(&authorized)
+			[]byte(req.PlayerId), []byte(check.Partition), []byte(msg.Src), msg.GameProcessId, check.Generation,
+		).Scan(&authorized)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -106,7 +122,8 @@ func (s *mysqlStore) checkPlayerWriteAuthority(ctx context.Context, msg *pb.Prot
 
 func (s *ServiceDB) runAuthorityCheck(ctx context.Context, j dbJob, req *pb.ProfileRequest) {
 	store, ok := s.store.(*mysqlStore)
-	if !ok || req.Save || req.Operation != "" || len(req.Payload) != 0 || req.Name != "" || req.ExpectedRevision != 0 || req.WriteAuthority != nil {
+	if !ok || req.AuthorityCheck.PartitionOnly && !s.requireWriteAuthority ||
+		req.Save || req.Operation != "" || len(req.Payload) != 0 || req.Name != "" || req.ExpectedRevision != 0 || req.WriteAuthority != nil {
 		j.reply(pb.RouteStatus_ROUTE_UNAVAILABLE, nil)
 		return
 	}

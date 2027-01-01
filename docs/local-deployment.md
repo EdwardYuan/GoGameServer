@@ -100,7 +100,7 @@ GGS_MYSQL_EXPECTED_DSN=runtime:password@tcp(127.0.0.1:3306)/ggs
 
 ### 首次初始化分区写入授权（5.1）
 
-v2 迁移只创建表。强制写入校验按下文配置；在线交接流程完成前，**不要启用跨实例接管**。etcd 继续服务登录路由；DB 的授权检查只使用 MySQL。
+v2 迁移只创建表。强制写入校验按下文配置；生产跨实例接管须通过阶段 5.4 验收。etcd 继续服务登录路由；DB 的授权检查只使用 MySQL。
 
 1. 保持客户端流量关闭，升级 Proxy、Game、Gate 和 DB。使用 Proxy mTLS，按实例发放证书。记录分区当前 Game 启动日志中的实例名与 32 位十六进制进程标识。同一进程重连 Proxy 保持标识，同名 Game 重启会生成新标识。明文链路可继续用于原有本地流程，但不能通过授权检查。
 2. 在归属稳定时，从受信的 etcd `player-owners/` 记录导出玩家与分区映射：key 后缀是无填充的 Base64 URL 编码玩家 ID，value 是逻辑分区。用稳定玩家 ID 与 MySQL 现有存档逐一核对。对缺失、冲突或无效的归属，先用受信业务记录核实并补齐；不要用请求自报分区或当前散列重新推算旧玩家。领域资源由游戏从受信业务登记初始化，后续须在业务事务中核验。
@@ -115,7 +115,7 @@ v2 迁移只创建表。强制写入校验按下文配置；在线交接流程�
    COMMIT;
    ```
 
-   给每次初始化分配独立操作 ID。批量导入须在提交前检查错误，失败时回滚。重跑前核对已有行：完全一致可视为已初始化；冲突则停止调查，不覆盖记录、不重置代次。后续更换写入者（包括同名重启）须推进到更高代次，不能复用初始化语句重授旧代次；交接入口将在 5.3 提供。
+   给每次初始化分配独立操作 ID。批量导入须在提交前检查错误，失败时回滚。重跑前核对已有行：完全一致可视为已初始化；冲突则停止调查，不覆盖记录、不重置代次。后续更换写入者（包括同名重启）须通过交接命令推进到更高代次。
 4. 检查现有存档没有缺失绑定，例如使用 `player_profiles LEFT JOIN player_partition_bindings USING (player_id)`，筛选绑定表 `player_id IS NULL`。游戏集成可在 Game 循环外调用 `CheckPlayerWriteAuthority`，传入玩家和预期代次，其分区来自 Game 本地配置。未绑定的新玩家检查结果为拒绝，须先完成受信绑定。检查结果只反映查询时刻，不能作为后续事务的写入许可。
 
 Proxy 在 mTLS 握手时校验证书实例名，并把 Game 启动标识绑定到该连接。转发到 DB 时，Proxy 覆盖来源实例名和进程标识；Gate 和客户端不传递授权身份。此机制依赖受信服务进程及其实例证书，不能隔离已控制同名服务凭证和进程的攻击者。
@@ -218,7 +218,26 @@ Gate 的 `[gamegate].target` 仅指定首跳 Game；留空时从在线目录轮�
 
 目标分区不可用时，登录返回 `ownership_unavailable`，或在目录尚未收敛时返回 `game_unavailable`；客户端可退避后重试。若登录结果一直未返回，Gate 在 10 秒后关闭连接，客户端应重连。分区恢复后，重连会按需从 DB 加载已提交的存档；原连接需重新登录，内存房间随旧进程终止。迁移或备份应保留 `player-owners/`。
 
-同分区重启或离线换实例前，须先确认旧进程已停止；然后让新实例以相同 `partition` 和相应 etcd 权限启动。分区租约用于防止重复注册，当前版本没有持久写入代次校验，因此不能在旧实例可能仍运行时接管，也不会自动将玩家切换到其他分区。
+未配置强制写入校验的部署仍依赖分区租约。同分区重启或离线换实例前，先确认旧进程已停止，再让新实例以相同 `partition` 和相应 etcd 权限启动。启用写入校验的部署按下文交接；玩家分区归属不变。
+
+### 分区写入权交接（5.3）
+
+交接前，所有 DB 实例必须启用[强制事务内写入授权](#强制事务内写入授权52)，并确认游戏没有绕过授权的写入。升级所有 Game、Gate、DB 和 Proxy，使用实例 mTLS。Gate 的 `[gamegate].target` 留空，以便旧实例离线后仍能发现认证首跳。正式启用仍须通过 5.4 的真实链路发布验收。
+
+1. 用不同实例名预启动目标 Game。保持相同的 `[gameserver].partition`、认证策略和 DB 库。设置 `GGS_GAME_HANDOFF_STANDBY=1` 和 `GGS_GAME_WRITE_GENERATION=<旧代次+1>`。从日志取得目标的 32 位十六进制进程标识。待命实例会注册服务，但在交接发布前不会接收该分区登录。
+2. 用运维身份执行以下命令。`GGS_MYSQL_HANDOFF_DSN` 指向与 DB 相同的权威库；账号需要常规 schema 检查的读取权限及 `partition_write_authority` 的 `UPDATE` 权限。命令接受 `--etcd`，或使用 `--config` 中的 etcd 地址。
+
+   ```sh
+   GoGameServer handoff start west move-west-02 --expected-generation 1 \
+     --target game_2 --process "$TARGET_PROCESS" --drain-timeout 5s
+   GoGameServer handoff status west move-west-02
+   GoGameServer handoff resume west move-west-02 --timeout 30s
+   ```
+
+3. 发起后，etcd 先暂停该分区的新登录。旧 Game 收到暂停状态后关闭玩家连接并等待已受理存档结束；到达摘流期限仍未回应，也可推进 MySQL。目标经 Proxy 向强制校验 DB 确认自己的代次后，命令用 etcd 条件事务发布路由；Gate 只路由到有有效就绪租约且注册进程一致的目标。Proxy 或 DB 断连会使目标撤销就绪；无法撤销时由短租约到期。
+4. 命令超时或中断后，先查询并用**相同操作 ID**恢复。`phase=paused` 且 `mysql_operation_id` 已等于本次操作 ID，表示新代次已经提交，登录要等发布；恢复不会再次推进代次。若该目标无法恢复，预启动能承接更高代次的进程，再以当前 MySQL 代次和新的操作 ID 发起交接。切回原实例也须使用更高代次。控制状态与 MySQL 不一致时停止并核实，勿手工覆盖授权行或删除交接状态。
+
+etcd 的 `partition-handoffs/` 是已交接分区的路由和暂停状态来源，`partition-handoff-operations/` 持久化操作记录。运维身份需要这两个前缀的读写权限，以及 `services/` 的读权限、就绪前缀的读权限和摘流确认前缀的读写权限。Gate 需读路由状态和 `partition-handoff-ready/`；Game 需读自身分区状态，并可写自己分区下的 `partition-handoff-ready/`、`partition-handoff-drained/`。为不同实例细分权限时，把就绪写权限限定在该实例的子前缀。不要向 Game 或 Gate 授予交接状态写权限。
 
 ## Proxy 内部链路 mTLS
 

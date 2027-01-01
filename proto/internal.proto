@@ -71,6 +71,7 @@ message ProfileRequest {
 message WriteAuthorityCheck {
     string partition = 1;
     uint64 generation = 2;
+    bool partition_only = 3;
 }
 
 message ProfileResponse {

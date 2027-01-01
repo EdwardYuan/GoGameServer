@@ -48,7 +48,7 @@ func RegisterService(endpoint string, info ServerInfo) (*Registration, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &Registration{client: cli, key: ServiceKey(info.Name), value: value, cancel: cancel, done: make(chan struct{})}
-	if info.Type == "game" && info.Partition != "" {
+	if info.Type == "game" && info.Partition != "" && !info.Standby {
 		r.partitionKey = "game-partitions/" + info.Partition
 	}
 	startup, finish := context.WithTimeout(ctx, registrationTimeout)

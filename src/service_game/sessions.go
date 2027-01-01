@@ -92,6 +92,9 @@ func (c PlayerContext) Push(playerID string, message proto.Message) error {
 }
 
 func (gs *GameServer) bindPlayer(attempt *loginAttempt, player string) proto.Message {
+	if !gs.canAdmitPartition(attempt.ctx) {
+		return &sessionpb.Rejection{Code: "ownership_unavailable"}
+	}
 	conn, send := attempt.conn, attempt.send
 	sessions := gs.sessions
 	if _, revoked := sessions.revoked[conn]; revoked {
