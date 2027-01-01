@@ -14,19 +14,23 @@ import (
 	"time"
 
 	"GoGameServer/src/service_common"
+
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
+// HandoffController 管理分区的交接操作，包括启动、恢复和写入指标
 type HandoffController struct {
 	db      *sql.DB
 	etcd    *clientv3.Client
 	metrics service_common.ServerCommon
 }
 
+// WriteMetrics 将指标写入指定的 io.Writer
 func (c *HandoffController) WriteMetrics(w io.Writer) {
 	c.metrics.WriteRequestMetrics(w)
 }
 
+// Recover 从指定的分区和 ID 恢复数据
 func (c *HandoffController) Recover(ctx context.Context, partition, id string) (err error) {
 	started := time.Now()
 	defer func() {
@@ -35,6 +39,7 @@ func (c *HandoffController) Recover(ctx context.Context, partition, id string) (
 	return c.Resume(ctx, partition, id)
 }
 
+// OpenHandoffController 打开一个 HandoffController 实例
 func OpenHandoffController(ctx context.Context, endpoint string) (*HandoffController, error) {
 	if os.Getenv("GGS_MYSQL_HANDOFF_DSN") == "" {
 		return nil, errors.New("必须设置 GGS_MYSQL_HANDOFF_DSN")
@@ -60,12 +65,14 @@ func (c *HandoffController) Close() {
 	c.db.Close()
 }
 
+// validHandoffKey 验证给定的键是否符合 Handoff 键的要求
 func validHandoffKey(key string) bool {
 	return key != "" && len(key) <= 128 && strings.IndexFunc(key, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.')
 	}) < 0
 }
 
+// authority 从数据库中获取指定分区的写入权限和操作 ID
 func (c *HandoffController) authority(ctx context.Context, partition string) (service_common.GameWriter, string, error) {
 	var writer service_common.GameWriter
 	var operation string
@@ -75,12 +82,14 @@ func (c *HandoffController) authority(ctx context.Context, partition string) (se
 	return writer, operation, err
 }
 
+// HandoffStatus 表示 Handoff 操作的状态
 type HandoffStatus struct {
 	Operation      service_common.Handoff    `json:"operation"`
 	MySQLWriter    service_common.GameWriter `json:"mysql_writer"`
 	MySQLOperation string                    `json:"mysql_operation_id"`
 }
 
+// Status 返回指定分区和 ID 的 Handoff 状态
 func (c *HandoffController) Status(ctx context.Context, partition, id string) (HandoffStatus, error) {
 	if !validHandoffKey(partition) || id != "" && !validHandoffKey(id) {
 		return HandoffStatus{}, errors.New("无效的分区或操作 ID")
@@ -100,6 +109,7 @@ func (c *HandoffController) Status(ctx context.Context, partition, id string) (H
 	return HandoffStatus{state, writer, operation}, err
 }
 
+// Start 启动一个新的 Handoff 操作
 func (c *HandoffController) Start(ctx context.Context, partition, id string, expected uint64, target service_common.GameWriter, drain time.Duration) error {
 	process, err := hex.DecodeString(target.Process)
 	if !validHandoffKey(partition) || !validHandoffKey(id) || !validHandoffKey(target.Instance) ||
@@ -181,6 +191,7 @@ func (c *HandoffController) Start(ctx context.Context, partition, id string, exp
 	return c.Resume(ctx, partition, id)
 }
 
+// resumeMatching 恢复匹配的 Handoff 操作
 func (c *HandoffController) resumeMatching(ctx context.Context, existing service_common.Handoff, partition, id string, expected uint64, target service_common.GameWriter) error {
 	if existing.Partition != partition || existing.ID != id || existing.Old.Generation != expected || existing.Target != target {
 		return errors.New("操作 ID 已用于不同的交接请求")
@@ -188,6 +199,7 @@ func (c *HandoffController) resumeMatching(ctx context.Context, existing service
 	return c.Resume(ctx, partition, id)
 }
 
+// Resume 恢复指定分区和 ID 的 Handoff 操作
 func (c *HandoffController) Resume(ctx context.Context, partition, id string) (err error) {
 	if !validHandoffKey(partition) || !validHandoffKey(id) {
 		return errors.New("无效的分区或操作 ID")
@@ -285,6 +297,7 @@ func (c *HandoffController) Resume(ctx context.Context, partition, id string) (e
 	}
 }
 
+// advance 推进 MySQL 写入代次
 func (c *HandoffController) advance(ctx context.Context, state service_common.Handoff) error {
 	// UPDATE takes the exclusive lock on the same row used by protected writes.
 	// A lost response is resolved on Resume by reading the writer and operation ID.
