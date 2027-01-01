@@ -3,108 +3,183 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="GoGameServer 是一个用 Go 编写的消息驱动游戏服务端。">
-    <title>GoGameServer · Go 游戏服务端</title>
+    <meta name="theme-color" content="#f7f9f5">
+    <meta name="description" content="GoGameServer 是一个用 Go 编写的消息驱动游戏服务端框架，提供 Gate、Proxy、Game、Login 和 DB 服务。">
+    <meta property="og:title" content="GoGameServer — 为游戏而生的 Go 服务端">
+    <meta property="og:description" content="清晰的服务边界，可靠的消息链路。从 TCP 接入到玩家存档，搭建你的多人游戏后端。">
+    <meta property="og:type" content="website">
+    <title>GoGameServer — 为游戏而生的 Go 服务端</title>
     <style>
-      :root {
-        color-scheme: light dark;
-        --muted: light-dark(#52616b, #a9b8c4);
-        --line: light-dark(#d6dfe5, #3b4752);
-        --accent: light-dark(#086785, #8bd6ed);
-      }
-
-      body {
-        width: min(72rem, calc(100% - 2rem));
-        margin: auto;
-        font: 1rem/1.7 system-ui, sans-serif;
-      }
-
-      a { color: var(--accent); }
-      header, nav { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
-      header {
-        justify-content: space-between;
-        padding-block: 1rem;
-        border-bottom: 1px solid var(--line);
-      }
-
-      main { padding-block: 2rem 3rem; }
-      section + section { margin-top: 2.5rem; }
-      h1, h2 { line-height: 1.25; margin: 0 0 .75rem; }
-      h1 { font-size: clamp(2rem, 6vw, 3.5rem); }
-      h2 { font-size: 1.5rem; }
-      p { max-width: 65ch; margin: 0 0 .75rem; }
-
-      dl { margin: 1rem 0; max-width: 65ch; }
-      .role {
-        display: grid;
-        grid-template-columns: 4.5rem 1fr;
-        gap: .75rem;
-        padding-block: .5rem;
-        border-top: 1px solid var(--line);
-      }
-      dt { font-weight: 650; }
-      dd { margin: 0; }
-
-      figure { margin: 1.25rem 0; }
-      .diagram {
-        overflow-x: auto;
-        padding: .5rem;
-        border: 1px solid var(--line);
-        border-radius: .5rem;
-        background: #fff;
-      }
-      .diagram svg { display: block; width: 100%; min-width: 60rem; height: auto; }
-      figcaption, footer { color: var(--muted); font-size: .875rem; }
-      figcaption { margin-top: .5rem; }
-      footer { padding-block: 1rem; border-top: 1px solid var(--line); }
-    </style>
+*{box-sizing:border-box}
+body{margin:0;background:#f7f9f5;color:#102e32;font:16px/1.75 system-ui,sans-serif}
+header,footer,section{width:min(1160px,90%);margin:auto}
+header,footer,nav,.actions,.brand{display:flex;align-items:center;gap:28px}
+header,footer{justify-content:space-between;padding:22px 0}
+.brand{gap:10px;font:bold 21px Arial;letter-spacing:-.7px}
+a{color:inherit;text-decoration:none}
+a:hover{color:#007965;text-decoration:underline}
+nav,footer,.actions{font-size:14px;font-weight:600}
+.btn{display:inline-block;border:1px solid #adc2bc;padding:11px 21px;border-radius:9px;background:white}
+.primary,nav .btn{background:#103438;color:white;border-color:#103438}
+nav .btn{padding:7px 16px}
+.btn:hover{background:#006e60;color:white;text-decoration:none}
+section,footer{border-top:1px solid #cedbd5;padding-block:64px}
+.hero,.split{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:4%}
+.hero{padding-block:42px;background:radial-gradient(ellipse at 76% 50%,#cefae8,transparent 45%)}
+.art{width:100%;display:block}
+label,small,code,pre{font-family:Consolas,monospace}
+small{color:#007364;font-weight:bold;letter-spacing:1.4px}
+h1,h2,h3{line-height:1.24;margin:12px 0;letter-spacing:-.04em}
+h1{font:bold clamp(40px,5.8vw,76px)/1.15 Arial;letter-spacing:-.067em;margin:18px 0}
+h1 span,code{color:#008271}
+h2{font-size:clamp(27px,3vw,38px)}
+.hero h2{font-size:clamp(22px,2.2vw,31px)}
+p{color:#52686a;max-width:49ch;margin:16px 0}
+.actions{gap:12px;margin-top:30px;flex-wrap:wrap}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:32px}
+article,details,.grid a{background:white;border:1px solid #d7e2de;padding:25px;border-radius:15px}
+article p,.grid p{font-size:15px;margin:0}
+article svg{width:44px;background:#dcf8ee;border-radius:11px;padding:10px;color:#007665}
+article:nth-child(2) svg{background:#fff0d7;color:#a35211}
+article:nth-child(3) svg{background:#eae8ff;color:#5b4aba}
+h3{font-size:21px}
+details{margin:8px 0;padding:14px 20px}
+summary{cursor:pointer;font-weight:bold}
+summary code{display:inline-block;width:84px}
+pre{background:#103438;color:#aef9d9;padding:24px;border-radius:14px;overflow:auto;font-size:14px;line-height:2}
+.split>div{min-width:0}
+footer{padding-block:25px;flex-wrap:wrap}
+@media(max-width:850px){
+.hero,.split,.grid{grid-template-columns:100%;gap:18px}
+.art{max-width:460px;margin:auto}
+header{flex-wrap:wrap;gap:16px}
+nav{gap:14px;flex-wrap:wrap;font-size:13px}
+section{padding-block:38px}
+h1{font-size:min(12vw,66px)}
+.btn{padding:10px 14px}
+pre{padding:16px;font-size:12px}
+}
+    #runtime-architecture{grid-column:1/-1;min-width:0;margin:16px 0;text-align:center}
+.diagram{overflow:auto;background:white;border-radius:15px;padding:16px}
+figcaption{font-size:14px;color:#52686a;margin-top:8px}
+</style>
   </head>
-  <body>
-    <header>
-      <strong>GoGameServer</strong>
-      <nav aria-label="主导航">
-        <a href="#architecture">架构</a>
-        <a href="#docs">文档</a>
-        <a href="https://github.com/EdwardYuan/GoGameServer">GitHub</a>
-      </nav>
-    </header>
-
-    <main>
-      <section>
-        <h1>GoGameServer</h1>
-        <p>用 Go 编写的消息驱动游戏服务端。客户端通过 TCP 连接 Gate，请求经 Proxy 转发到 Game。Game 在单业务循环中处理玩家会话和房间，按配置调用 Login 和 DB。</p>
-        <p><a href="https://github.com/EdwardYuan/GoGameServer/blob/main/docs/local-deployment.md">本地部署</a></p>
-      </section>
-
-      <section id="architecture">
-        <h2>运行架构</h2>
-        <p>五个服务角色由同一个可执行文件启动，各自运行在独立进程中。etcd 维护服务目录和玩家归属；MySQL 保存玩家资料，房间状态只存在 Game 内存中。</p>
-        <p><a href="https://github.com/EdwardYuan/GoGameServer/blob/main/docs/architecture.md">在 GitHub 查看架构文档和原图</a></p>
-        <figure id="runtime-architecture" hidden>
+<body>
+<header>
+<a class="brand" href="#"><svg width="36" height="36" viewBox="0 0 36 36" fill="#008271"><path d="M1 10 18 1 35 10 18 19Z"/><path d="M1 14 18 23 35 14V20L18 29 1 20Z" fill="#113638"/><path d="M1 23 18 32 35 23 18 36Z"/></svg>GoGameServer</a>
+<nav><a href="#features">项目特性</a><a href="#architecture">服务架构</a><a href="#demo">玩法示例</a><a href="#docs">文档</a><a class="btn" href="https://github.com/EdwardYuan/GoGameServer">GitHub ↗</a></nav>
+</header>
+<main>
+<section class="hero">
+<div>
+<small>● &nbsp; GO GAME SERVER FRAMEWORK</small>
+<h1>Go<span>Game</span>Server</h1>
+<h2>用 Go 构建消息驱动的游戏服务端</h2>
+<p>从 TCP 接入、玩家认证到 MySQL 存档，五个服务协作处理一次游戏请求。跑通双人房间示例后，你可以在 Game 中注册自己的玩法。</p>
+<div class="actions"><a class="btn primary" href="#start">快速开始　→</a><a class="btn" href="https://github.com/EdwardYuan/GoGameServer">查看源码　↗</a></div>
+</div>
+<svg class="art" viewBox="0 0 550 460" role="img" aria-label="等距插画，游戏手柄标记的三层服务器与四周的节点相连">
+<defs>
+<pattern id="mesh" width="60" height="32" patternUnits="userSpaceOnUse"><path d="M0 0L60 32M0 32L60 0" stroke="#75b5a6" opacity=".25"/></pattern>
+<linearGradient id="lid" x2=".8" y2="1"><stop stop-color="#e0fff6"/><stop offset="1" stop-color="#5fe8c4"/></linearGradient>
+<g id="unit" stroke="#113a40" stroke-width="2.5" stroke-linejoin="round">
+<path d="M-133 0V48L0 117 133 48V0" fill="#123d44"/>
+<path d="M-133 0V48L0 117V69Z" fill="#255861"/>
+<path d="M-133 0 0-69 133 0 0 69Z" fill="url(#lid)"/>
+<path d="M-120 24l25 13m9 5 4 2" stroke="#72ffce" stroke-width="6" stroke-linecap="round"/>
+<path d="M19 74l98-51" stroke="#081f28" stroke-width="10"/>
+<path d="M19 74l98-51" stroke="#61efcb" stroke-width="5" stroke-dasharray="4 4"/>
+<circle cx="-22" cy="75" r="5" fill="#ffc66a"/>
+</g>
+<g id="cube" stroke="#143840" stroke-width="2" stroke-linejoin="round">
+<path d="M-25 0V29L0 42 25 29V0" fill="currentColor"/>
+<path d="M0 13V42L25 29V0" fill="#103438" opacity=".35"/>
+<path d="M-25 0 0-13 25 0 0 13Z" fill="currentColor"/>
+<path d="M-25 0 0-13 25 0 0 13Z" fill="white" opacity=".4"/>
+</g>
+</defs>
+<rect width="550" height="460" fill="url(#mesh)"/>
+<path d="M55 142L275 260 490 145M55 327L275 210 490 328M275 350v65" fill="none" stroke="#018b79" stroke-width="3" stroke-dasharray="7 6"/>
+<path d="M115 305 275 224 435 305 275 389Z" fill="#005444" opacity=".16"/>
+<use href="#cube" x="55" y="105" color="#ffb362"/>
+<use href="#cube" x="490" y="108" color="#62e9cb"/>
+<use href="#cube" x="55" y="290" color="#62e9cb"/>
+<use href="#cube" x="490" y="291" color="#a69bff"/>
+<use href="#unit" x="275" y="246"/>
+<use href="#unit" x="275" y="182"/>
+<use href="#unit" x="275" y="118"/>
+<g transform="translate(275 118) scale(1 .76) rotate(-25)">
+<path d="M-52-14Q-46-33-24-28H24Q46-33 52-14L64 18Q66 46 42 32L25 16H-25L-42 32Q-66 46-64 18Z" fill="#103438"/>
+<path d="M-43-6h23m-11-11V5" stroke="white" stroke-width="6"/>
+<circle cx="26" r="5" fill="#ffb362"/><circle cx="39" cy="-12" r="5" fill="#84ffde"/>
+</g>
+<use href="#cube" x="275" y="403" color="#ffb362"/>
+</svg>
+</section>
+<section id="features">
+<small>01 / FEATURES</small>
+<h2>从客户端连接到玩家存档</h2>
+<div class="grid">
+<article><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 6h16v12H4zM8 22h8M12 18v4M8 10l3 2-3 2M13 14h3"/></svg><h3>连接与路由</h3><p>Gate 为每条 TCP 连接选择 Game 实例。后续请求和断线通知都发往同一实例，方便追踪玩家会话。</p></article>
+<article><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2l9 4v6q0 6-9 10-9-4-9-10V6zM8 12l3 3 5-6"/></svg><h3>登录与会话</h3><p>Login 校验凭证并签发 Ed25519 票据。Game 验签后，在同一个业务循环中处理玩家消息和房间状态。</p></article>
+<article><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 6a9 4 0 1 0 18 0 9 4 0 1 0-18 0v12a9 4 0 0 0 18 0V6M3 12a9 4 0 0 0 18 0"/></svg><h3>存档与扩展</h3><p>DB 通过 MySQL 保存玩家数据。新增玩法时，可以在 DB 注册专用存储操作，由 Game 经 Proxy 调用。</p></article>
+</div>
+</section>
+<section id="architecture" class="split">
+<div><small>02 / ARCHITECTURE</small>
+<h2>一条消息如何到达 Game？</h2>
+<p>客户端通过 TCP 将请求发给 Gate，Proxy 按目标实例把消息转给 Game。需要认证或存档时，Game 也通过 Proxy 调用 Login 或 DB。</p>
+<p>五个角色由同一可执行文件分别启动，房间状态只保存在 Game 内存中。etcd 维护服务租约、实例目录和玩家归属。业务消息由 Proxy 转发。</p>
+<a href="https://github.com/EdwardYuan/GoGameServer/blob/main/docs/architecture.md">阅读架构说明 ↗</a></div>
+<div>
+<details><summary><code>Gate</code>接收客户端请求</summary>解析 TCP 帧，从服务目录选择 Game 并绑定连接。</details>
+<details><summary><code>Proxy</code>转发内部消息</summary>根据已握手的服务连接和消息中的目标实例选择转发路径。</details>
+<details open><summary><code>Game</code>执行玩法逻辑</summary>按消息号分派处理器，串行更新玩家会话和房间状态。</details>
+<details><summary><code>Login</code>验证玩家身份</summary>校验登录凭证，签发供 Game 验证的登录票据。</details>
+<details><summary><code>DB</code>读写持久化数据</summary>以 dbserver 角色运行，执行玩家存档和已注册的领域存储操作。</details>
+</div>
+<figure id="runtime-architecture" hidden>
           <div class="diagram" role="region" aria-label="运行架构图，可横向滚动" tabindex="0"></div>
           <figcaption>实线表示业务消息与数据流，虚线表示服务发现、注册和玩家归属。</figcaption>
         </figure>
-        <dl>
-          <div class="role"><dt>Gate</dt><dd>接受 TCP 连接；首次请求成功入队后，将连接固定到同一个 Game。</dd></div>
-          <div class="role"><dt>Proxy</dt><dd>按内部服务名转发消息，不处理游戏逻辑，也不按玩家分片。</dd></div>
-          <div class="role"><dt>Game</dt><dd>处理登录、玩家会话、房间和客户端消息。</dd></div>
-          <div class="role"><dt>Login</dt><dd>校验凭证并签发认证票据。</dd></div>
-          <div class="role"><dt>DB</dt><dd>执行 MySQL 存档事务。</dd></div>
-        </dl>
-      </section>
+</section>
+<section id="demo">
+<small>03 / ROOM DEMO</small>
+<h2>让 Alice 和 Bob 加入同一房间</h2>
+<p>本地示例栈通过 examples/main.go 加载双人房间。默认框架入口独立于示例，方便替换成自己的玩法。</p>
+<div class="grid">
+<article><code>01　Login → SetName</code><h3>登录并保存昵称</h3><p>用两个客户端分别连接 Gate，使用 alice 和 bob 的令牌登录。登录成功后发送 SetName，验证昵称存档。</p></article>
+<article><code>02　JoinRoom</code><h3>用相同的 ID 入房</h3><p>两位玩家分别发送相同的房间 ID。首位玩家加入时创建房间，第二位加入后房间满员。</p></article>
+<article><code>03　GetRoom</code><h3>检查房间状态</h3><p>让首位玩家读取最新快照，确认成员列表包含两人。如果第三位玩家尝试加入，服务端会返回 room_full。</p></article>
+</div>
+<p><a href="https://github.com/EdwardYuan/GoGameServer/blob/main/examples/rooms/rooms.go">查看房间处理器源码 ↗</a></p>
+</section>
+<section id="start" class="split">
+<div><small>04 / QUICK START</small>
+<h2>在 Linux 上启动本地服务</h2>
+<p>准备 Go 1.26+、protoc、protoc-gen-go、Bash 4+、flock 和版本一致的 etcd v3 与 etcdctl。启动 MySQL 8.4，创建开发数据库并导出 GGS_MYSQL_DSN。</p>
+<a class="btn primary" href="https://github.com/EdwardYuan/GoGameServer/blob/main/docs/local-deployment.md">查看配置与部署步骤 ↗</a></div>
+<div><pre># 在仓库根目录构建、迁移并启动服务
+./scripts/local-stack.sh start
 
-      <section id="docs">
-        <h2>文档</h2>
-        <ul>
-          <li><a href="https://github.com/EdwardYuan/GoGameServer/blob/main/README.md">项目说明</a></li>
-          <li><a href="https://github.com/EdwardYuan/GoGameServer/blob/main/docs/local-deployment.md">本地部署</a>：配置依赖、迁移数据库并启动服务。</li>
-          <li><a href="https://github.com/EdwardYuan/GoGameServer/blob/main/docs/game-development-guide.md">游戏开发指南</a>：接入客户端消息和存档操作。</li>
-        </ul>
-      </section>
-    </main>
+# 获取测试账号令牌
+./scripts/local-stack.sh credentials
 
-    <footer><a href="https://github.com/EdwardYuan/GoGameServer/blob/main/LICENSE">MITNC-1.1</a></footer>
-
+# 测试结束后停止服务
+./scripts/local-stack.sh stop</pre>
+默认 Gate 地址　<code>127.0.0.1:8890</code></div>
+</section>
+<section id="docs">
+<small>05 / DOCUMENTATION</small>
+<h2>开发文档</h2>
+<div class="grid">
+<a href="https://github.com/EdwardYuan/GoGameServer/blob/main/docs/architecture.md">架构说明 ↗<p>了解服务边界、消息路径和状态模型。</p></a>
+<a href="https://github.com/EdwardYuan/GoGameServer/blob/main/docs/local-deployment.md">本地部署 ↗<p>配置数据库权限，检查探针和启动日志。</p></a>
+<a href="https://github.com/EdwardYuan/GoGameServer/blob/main/docs/game-development-guide.md">游戏开发指南 ↗<p>注册 Protobuf 消息号和 Game 处理器，接入自定义存储操作。</p></a>
+</div>
+</section>
+</main>
+<footer>GoGameServer<a href="https://github.com/EdwardYuan/GoGameServer/blob/main/LICENSE">源码可用许可 · MITNC-1.1 ↗</a></footer>
     <script type="module">
       // Pages generates this file from docs/architecture.md at deploy time.
       const figure = document.querySelector('#runtime-architecture');
