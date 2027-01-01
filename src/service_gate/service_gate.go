@@ -24,36 +24,36 @@ const requestAdmissionTimeout = 5 * time.Second
 const loginReplyTimeout = 10 * time.Second
 
 type clientConnection struct {
-	conn    gnet.Conn
-	opened  time.Time
-	pending atomic.Int64
-	closing atomic.Bool
-	game    atomic.Pointer[string]
-	routeMu sync.Mutex
-	login   *pendingLogin
-	bound   bool
+	conn    gnet.Conn              // 连接
+	opened  time.Time              // 打开时间
+	pending atomic.Int64           // 挂起请求
+	closing atomic.Bool            // 关闭中
+	game    atomic.Pointer[string] // 游戏名称
+	routeMu sync.Mutex             // 路由锁
+	login   *pendingLogin          // 登录请求
+	bound   bool                   // 绑定状态
 }
 
 type pendingLogin struct {
-	id         uint64
-	deadline   int64
-	seq        int32
-	redirected bool
-	timer      *time.Timer
+	id         uint64      // 用户ID
+	deadline   int64       // 超时时间
+	seq        int32       // 序列
+	redirected bool        // 是否重定向
+	timer      *time.Timer // 定时器
 }
 
 type ServiceGate struct {
-	*service_common.ServerCommon
-	proxy        *service_common.ProxyLink
-	nextSession  atomic.Uint64
-	nextRequest  atomic.Uint64
-	directory    service_common.Directory
-	gameTarget   string
-	sessionsMu   sync.RWMutex
-	sessions     map[uint64]*clientConnection
-	stopOnce     sync.Once
-	listener     service_common.Listener
-	registration *service_common.Registration
+	*service_common.ServerCommon                              // 服务器通用
+	proxy                        *service_common.ProxyLink    // 代理链接
+	nextSession                  atomic.Uint64                // 下一个会话ID
+	nextRequest                  atomic.Uint64                // 下一个请求ID
+	directory                    service_common.Directory     // 目录
+	gameTarget                   string                       // 游戏目标
+	sessionsMu                   sync.RWMutex                 // 会话锁
+	sessions                     map[uint64]*clientConnection // 会话
+	stopOnce                     sync.Once                    // 停止一次
+	listener                     service_common.Listener      // 监听器
+	registration                 *service_common.Registration // 注册
 	*gnet.BuiltinEventEngine
 }
 

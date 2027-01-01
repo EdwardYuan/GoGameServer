@@ -11,15 +11,16 @@ import (
 	"GoGameServer/src/lib"
 	"GoGameServer/src/pb"
 	"GoGameServer/src/service_common"
+
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
 type gameHandoff struct {
-	client     *clientv3.Client
-	writer     service_common.GameWriter
-	standby    bool
-	admitUntil atomic.Int64
-	drain      chan chan bool
+	client     *clientv3.Client          // Etcd 客户端
+	writer     service_common.GameWriter // 游戏写入器
+	standby    bool                      // 是否待命
+	admitUntil atomic.Int64              // 可接纳分区的时间
+	drain      chan chan bool            // 通道
 }
 
 func (gs *GameServer) configureHandoff(info *service_common.ServerInfo, process string) error {

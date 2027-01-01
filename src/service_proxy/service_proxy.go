@@ -12,6 +12,7 @@ import (
 	"GoGameServer/src/lib"
 	"GoGameServer/src/pb"
 	"GoGameServer/src/service_common"
+
 	gnet "github.com/panjf2000/gnet/v2"
 )
 
@@ -20,35 +21,35 @@ type ServiceProxy struct {
 	*service_common.ServerCommon
 	gnet.BuiltinEventEngine
 	// ServiceConnections 将 game_1、gate_1 等服务名映射到通过 InternalProxySync 握手绑定的连接。
-	ServiceConnections map[string]proxyConn
-	forward            chan routedMessage
-	done               chan struct{}
-	mu                 sync.RWMutex
-	stopOnce           sync.Once
-	listener           service_common.Listener
-	tlsListener        proxyTLSListener
-	registration       *service_common.Registration
-	businessOperations map[string]string
-	businessRoles      map[string]struct{}
+	ServiceConnections map[string]proxyConn         // 服务连接
+	forward            chan routedMessage           // 转发消息
+	done               chan struct{}                // 完成信号
+	mu                 sync.RWMutex                 // 读写锁
+	stopOnce           sync.Once                    // 停止一次
+	listener           service_common.Listener      // 监听器
+	tlsListener        proxyTLSListener             // TLS 监听器
+	registration       *service_common.Registration // 注册信息
+	businessOperations map[string]string            // 业务操作
+	businessRoles      map[string]struct{}          // 业务角色
 }
 
 type routedMessage struct {
-	conn proxyConn
-	msg  *pb.ProtoInternal
+	conn proxyConn         // 连接
+	msg  *pb.ProtoInternal // 消息
 }
 
 type proxyIdentity struct {
-	name          string
-	gameProcessID []byte
+	name          string // 名称
+	gameProcessID []byte // 游戏进程 ID
 }
 
 // proxyConn 让两种监听方式复用相同的握手、路由和过载处理。
 type proxyConn interface {
-	io.Writer
-	Context() any
-	SetContext(any)
-	OutboundBuffered() int
-	AsyncWrite([]byte, gnet.AsyncCallback) error
+	io.Writer                                    // 写入
+	Context() any                                // 获取上下文
+	SetContext(any)                              // 设置上下文
+	OutboundBuffered() int                       // 出站缓冲
+	AsyncWrite([]byte, gnet.AsyncCallback) error // 异步写入
 }
 
 func NewServiceProxy(_name string, id int) *ServiceProxy {

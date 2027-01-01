@@ -10,13 +10,14 @@ import (
 	"GoGameServer/src/codec"
 	"GoGameServer/src/lib"
 	"GoGameServer/src/service_common"
+
 	gnet "github.com/panjf2000/gnet/v2"
 )
 
 type proxyTLSListener struct {
-	cancel context.CancelFunc
-	done   chan struct{}
-	ready  atomic.Bool
+	cancel context.CancelFunc // 取消函数
+	done   chan struct{}      // 完成通道
+	ready  atomic.Bool        // 就绪状态
 }
 
 func (l *proxyTLSListener) start(proxy *ServiceProxy, addr string, cfg *tls.Config) error {

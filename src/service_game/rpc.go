@@ -30,24 +30,25 @@ const maxStorageInFlight = 16
 
 // 同一 Game 的 Login 和 DB 调用共用请求编号与服务目录。
 type serviceRPC struct {
-	game      string
-	send      func([]byte) error
-	directory service_common.Directory
-	next      atomic.Uint64
-	calls     sync.Map
-	observer  *service_common.ServerCommon
-	storage   chan struct{}
-	business  chan struct{}
-	balance   sync.Map // 逻辑服务名 -> *atomic.Uint64
+	game      string                       // 游戏名称
+	send      func([]byte) error           // 发送消息
+	directory service_common.Directory     // 服务目录
+	next      atomic.Uint64                // 下一个请求编号
+	calls     sync.Map                     // 正在进行的调用
+	observer  *service_common.ServerCommon // 观察者
+	storage   chan struct{}                // 存储通道
+	business  chan struct{}                // 业务通道
+	balance   sync.Map                     // 逻辑服务名 -> *atomic.Uint64
 }
 
 type pendingCall struct {
-	target    string
-	operation string
-	response  int32
-	reply     chan *pb.ProtoInternal
+	target    string                 // 目标服务
+	operation string                 // 操作
+	response  int32                  // 响应码
+	reply     chan *pb.ProtoInternal // 回复通道
 }
 
+// 启动服务，初始化 RPC 状态。
 func (c *serviceRPC) start(game, endpoint string, send func([]byte) error) error {
 	c.game, c.send = game, send
 	c.storage = make(chan struct{}, maxStorageInFlight)

@@ -16,27 +16,28 @@ import (
 	"GoGameServer/src/lib"
 	"GoGameServer/src/pb"
 	"GoGameServer/src/service_common"
+
 	"google.golang.org/protobuf/proto"
 )
 
 // Server 仅持有令牌摘要和签名密钥，不维护玩家的在线状态。
 type Server struct {
-	*service_common.ServerCommon
-	key          ed25519.PrivateKey
-	accounts     map[[sha256.Size]byte]string
-	link         *service_common.ProxyLink
-	registration *service_common.Registration
-	queue        chan authJob
-	workers      sync.WaitGroup
-	stop         sync.Once
-	admission    sync.Mutex
+	*service_common.ServerCommon                              // 服务器通用
+	key                          ed25519.PrivateKey           // 私钥
+	accounts                     map[[sha256.Size]byte]string // 账户
+	link                         *service_common.ProxyLink    // 代理链接
+	registration                 *service_common.Registration // 注册
+	queue                        chan authJob                 // 队列
+	workers                      sync.WaitGroup               // 工作线程
+	stop                         sync.Once                    // 停止
+	admission                    sync.Mutex                   // 准入
 }
 
 type authJob struct {
-	msg  *pb.ProtoInternal
-	send func([]byte) error
-	server *service_common.ServerCommon
-	started time.Time
+	msg     *pb.ProtoInternal            // 消息
+	send    func([]byte) error           // 发送
+	server  *service_common.ServerCommon // 服务器通用
+	started time.Time                    // 开始时间
 }
 
 func NewServer(name string, id int) *Server {

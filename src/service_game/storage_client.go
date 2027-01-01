@@ -11,14 +11,15 @@ import (
 	"GoGameServer/src/config"
 	"GoGameServer/src/game"
 	"GoGameServer/src/pb"
+
 	"google.golang.org/protobuf/proto"
 )
 
 type storageClient struct {
-	rpc        *serviceRPC
-	target     string
-	partition  string
-	generation uint64
+	rpc        *serviceRPC // RPC 客户端
+	target     string      // 目标地址
+	partition  string      // 分区
+	generation uint64      // 代次
 }
 
 func (gs *GameServer) configureStorage() error {

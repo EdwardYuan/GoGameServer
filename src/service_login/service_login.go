@@ -19,12 +19,12 @@ import (
 )
 
 type LoginGate struct {
-	*service_common.ServerCommon
-	workPool   *ants.Pool
-	Rabbit     *lib.RabbitClient
-	err        error
-	deliveries <-chan amqp.Delivery
-	stopOnce   sync.Once
+	*service_common.ServerCommon                      // 服务器通用
+	workPool                     *ants.Pool           // 工作池
+	Rabbit                       *lib.RabbitClient    // RabbitMQ 客户端
+	err                          error                // 错误
+	deliveries                   <-chan amqp.Delivery // 消息
+	stopOnce                     sync.Once            // 停止一次
 }
 
 func NewLoginGate(_name string, id int) *LoginGate {

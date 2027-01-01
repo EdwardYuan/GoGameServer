@@ -10,6 +10,7 @@ import (
 	"GoGameServer/src/lib"
 	"GoGameServer/src/pb"
 	"GoGameServer/src/service_game/sessionpb"
+
 	"google.golang.org/protobuf/proto"
 )
 
@@ -23,30 +24,30 @@ const (
 type VerifyIdentity func(context.Context, string) (string, error)
 
 type connectionID struct {
-	gate string
-	id   uint64
+	gate string // 网关名称
+	id   uint64 // 连接 ID
 }
 
 type playerSession struct {
-	loginOrder uint64
-	id         uint64
-	player     string
-	agent      *game.Agent
-	conn       connectionID
-	expires    time.Time
+	loginOrder uint64       // 登录顺序，用于确定登录顺序
+	id         uint64       // 玩家 ID
+	player     string       // 玩家名称
+	agent      *game.Agent  // 玩家代理
+	conn       connectionID // 连接 ID
+	expires    time.Time    // 过期时间
 }
 
 type playerSessions struct {
-	pending    map[connectionID]*loginAttempt
-	slots      chan struct{}
-	loginOrder uint64
-	verify     VerifyIdentity
-	onExpire   func(string)
-	nextID     uint64
-	agents     *game.AgentManager
-	players    map[string]*playerSession
-	connected  map[connectionID]*playerSession
-	revoked    map[connectionID]time.Time
+	pending    map[connectionID]*loginAttempt  // 挂起的登录尝试
+	slots      chan struct{}                   // 登录槽位
+	loginOrder uint64                          // 登录顺序
+	verify     VerifyIdentity                  // 验证身份
+	onExpire   func(string)                    // 过期回调
+	nextID     uint64                          // 下一个玩家 ID
+	agents     *game.AgentManager              // 玩家代理管理器
+	players    map[string]*playerSession       // 玩家会话
+	connected  map[connectionID]*playerSession // 已连接的玩家会话
+	revoked    map[connectionID]time.Time      // 已撤销的连接
 }
 
 // EnableSessions 在 Start 前配置登录和最终清理逻辑。
@@ -71,11 +72,11 @@ func (gs *GameServer) EnableSessions(verify VerifyIdentity, onExpire func(string
 // PlayerContext 标识已认证的玩家，与 Gate 连接无关。
 // Push 向当前已绑定连接的玩家发送消息，序列号为零。
 type PlayerContext struct {
-	PlayerID  string
-	SessionID uint64
-	Agent     *game.Agent
-	server    *GameServer
-	send      func([]byte) error
+	PlayerID  string             // 玩家 ID
+	SessionID uint64             // 会话 ID
+	Agent     *game.Agent        // 玩家代理
+	server    *GameServer        // 游戏服务器
+	send      func([]byte) error // 发送消息
 }
 
 // LookupAgent 也能查到断线后仍处于重连窗口内的玩家。

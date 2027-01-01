@@ -15,23 +15,24 @@ import (
 	"GoGameServer/src/pb"
 	"GoGameServer/src/service_common"
 	"GoGameServer/src/service_game/sessionpb"
+
 	"google.golang.org/protobuf/proto"
 )
 
 const storageTimeout = 2 * time.Second
 
 type profileJob struct {
-	player     string
-	session    *playerSession
-	loginOrder uint64
-	conn       connectionID
-	seq        int32
-	requestID  uint64
-	send       func([]byte) error
-	change     *sessionpb.SetName
-	result     game.Profile
-	err        error
-	started    time.Time
+	player     string             // 玩家名称
+	session    *playerSession     // 玩家会话
+	loginOrder uint64             // 登录顺序
+	conn       connectionID       // 连接 ID
+	seq        int32              // 序列编号
+	requestID  uint64             // 请求 ID
+	send       func([]byte) error // 发送消息
+	change     *sessionpb.SetName // 名称变更
+	result     game.Profile       // 结果
+	err        error              // 错误
+	started    time.Time          // 开始时间
 }
 
 func storageRejection(err error, expired bool) *sessionpb.Rejection {

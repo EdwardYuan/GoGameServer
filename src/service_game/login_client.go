@@ -11,6 +11,7 @@ import (
 
 	"GoGameServer/src/config"
 	"GoGameServer/src/pb"
+
 	"google.golang.org/protobuf/proto"
 )
 
@@ -21,9 +22,9 @@ var (
 )
 
 type loginClient struct {
-	game, target string
-	key          ed25519.PublicKey
-	rpc          *serviceRPC
+	game, target string            // 游戏名称和目标
+	key          ed25519.PublicKey // 公钥
+	rpc          *serviceRPC       // RPC 客户端
 }
 
 func (gs *GameServer) configureLogin() error {

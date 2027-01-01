@@ -11,29 +11,30 @@ import (
 	"GoGameServer/src/pb"
 	"GoGameServer/src/service_common"
 	"GoGameServer/src/service_game/sessionpb"
+
 	"google.golang.org/protobuf/proto"
 )
 
 // 只有业务循环能修改 pending 和会话；工作协程只投递认证结果。
 type loginAttempt struct {
-	profile          *game.Profile
-	conn             connectionID
-	order, requestID uint64
-	seq              int32
-	handoff          bool
-	send             func([]byte) error
-	ctx              context.Context
-	cancel           context.CancelFunc
-	started          time.Time
+	profile          *game.Profile      // 玩家信息
+	conn             connectionID       // 连接 ID
+	order, requestID uint64             // 订单和请求 ID
+	seq              int32              // 序列编号
+	handoff          bool               // 是否移交
+	send             func([]byte) error // 发送消息
+	ctx              context.Context    // 上下文
+	cancel           context.CancelFunc // 取消函数
+	started          time.Time          // 开始时间
 }
 
 type loginResult struct {
-	loaded       *game.Profile
-	attempt      *loginAttempt
-	player       string
-	err          error
-	partition    string
-	ownershipErr error
+	loaded       *game.Profile // 玩家信息
+	attempt      *loginAttempt // 登录尝试
+	player       string        // 玩家名称
+	err          error         // 错误
+	partition    string        // 分区
+	ownershipErr error         // 所有权错误
 }
 
 func (s *playerSessions) cancelLogin(conn connectionID) {
